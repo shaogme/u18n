@@ -118,8 +118,10 @@ For every locale declaration, the compiler checks duplicate keys and rejects key
 schema, even if a more specific catalog would shadow the declaration later. Each declaration is
 linked against its schema signature before fallback resolution:
 
-1. Build a name-to-binding table from the message's schema parameters. The binding contains the
-   zero-based schema-order slot and declared type.
+1. Use the name-to-binding table built once per schema message. A unique parameter has a zero-based
+   schema-order slot and a declared type. A repeated name is ambiguous, even when the types agree:
+   validation skips type-dependent diagnostics for that name only, still checking other names and
+   branch structure. Duplicate declarations prevent code generation.
 2. Walk the typed pattern recursively. Resolve each argument, selector, or format operation by
    parameter name and replace the name with its slot in the linked pattern.
 3. Check the operation against the parameter type. Plain interpolation supports strings,

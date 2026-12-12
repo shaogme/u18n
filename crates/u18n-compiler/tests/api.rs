@@ -227,6 +227,58 @@ fn keeps_virtual_empty_locale_diagnostics_separate_from_the_schema() {
 }
 
 #[test]
+fn ambiguous_parameters_still_validate_branches_and_independent_bindings() {
+    let schema = "schema 1;\nmessage m(\n  x: money,\n  x: string,\n  x: date,\n  y: money\n);\nmessage other(x: money);";
+    let locale = concat!(
+        "locale en;\n",
+        "message m = \"{x, plural, other {{missing}}} ",
+        "{x, select, yes {{y}}} ",
+        "{x, format, decimal, grouping: auto, precision: 2, rounding: half_even}\";\n",
+        "message other = \"{x}\";"
+    );
+    let compiler = Compiler::new(CompilerOptions::default());
+    let input = || {
+        CompilationInput::new(
+            SourceFile::new("schema.u18n", schema),
+            vec![SourceFile::new("en.u18n", locale)],
+        )
+    };
+    for result in [
+        compiler.compile(input()).err(),
+        compiler.extract(input(), "en").err(),
+        compiler.coverage(input()).err(),
+    ] {
+        let diagnostics = result
+            .expect("duplicate parameters must fail validation")
+            .to_string();
+        assert!(diagnostics.contains("<schema>:4:3: duplicate parameter `x`"));
+        assert!(diagnostics.contains("<schema>:5:3: duplicate parameter `x`"));
+        assert_eq!(
+            diagnostics
+                .matches("related: <schema>:3:3: first parameter declaration")
+                .count(),
+            2
+        );
+        assert!(!diagnostics.contains("unknown schema parameter `x`"));
+        assert!(!diagnostics.contains("selector `x` has type"));
+        assert!(!diagnostics.contains("format operation `x` has type"));
+        assert!(diagnostics.contains("plural expression is missing category `one`"));
+        assert!(diagnostics.contains("select expression is missing the mandatory `other` case"));
+        assert!(diagnostics.contains("unknown schema parameter `missing`"));
+        assert!(
+            diagnostics.contains("parameter `y` of type `money` requires a typed format operation")
+        );
+        assert!(
+            diagnostics.contains("parameter `x` of type `money` requires a typed format operation")
+        );
+        assert_eq!(
+            diagnostics.matches("parameter type declared here").count(),
+            2
+        );
+    }
+}
+
+#[test]
 fn keeps_file_ids_stable_after_an_unparseable_locale() {
     let input = CompilationInput::new(
         SourceFile::new("schema.u18n", "schema 1;\nmessage m();"),

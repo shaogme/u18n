@@ -1,15 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use u18n_ast::MessageDef;
-
 use crate::{
     diagnostic::Diagnostic,
-    semantic::model::{LinkedLocale, LinkedMessage, LocaleInput, LocaleWork, ResolvedMessage},
+    semantic::model::{
+        LinkedLocale, LinkedMessage, LocaleInput, LocaleWork, ResolvedMessage, SchemaSignature,
+    },
 };
 
 pub(super) struct FallbackContext<'a, 'input> {
     pub(super) work: &'a [LocaleWork<'input>],
-    pub(super) schema_messages: &'a BTreeMap<String, &'a MessageDef>,
+    pub(super) schema_messages: &'a BTreeMap<String, SchemaSignature<'a>>,
     pub(super) allow_missing: bool,
 }
 

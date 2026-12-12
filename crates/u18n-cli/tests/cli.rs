@@ -831,6 +831,24 @@ fn rejects_missing_schema_messages_with_a_source_location() -> Result<(), Box<dy
 }
 
 #[test]
+fn duplicate_parameters_do_not_choose_a_type_by_declaration_order() -> Result<(), Box<dyn Error>> {
+    let fixture = Fixture::new()?;
+    for (first, second) in [("string", "money"), ("money", "string"), ("money", "money")] {
+        let schema = format!("schema 1;\nmessage m(\n    x: {first},\n    x: {second}\n);");
+        let output = fixture.compile(&schema, "locale en;\nmessage m = \"{x} {missing}\";")?;
+        check(!output.status.success());
+        let diagnostics = String::from_utf8(output.stderr)?;
+        check(diagnostics.contains("<schema>:4:5: duplicate parameter `x` in message `m`"));
+        check(diagnostics.contains("related: <schema>:3:5: first parameter declaration"));
+        check(diagnostics.contains("unknown schema parameter `missing`"));
+        check_equal(diagnostics.matches("unknown schema parameter").count(), 1);
+        check(!diagnostics.contains("requires a typed format operation"));
+        check(!diagnostics.contains("parameter type declared here"));
+    }
+    Ok(())
+}
+
+#[test]
 fn highlights_multiline_plural_errors_one_line_at_a_time() -> Result<(), Box<dyn Error>> {
     let fixture = Fixture::new()?;
     for eol in ["\n", "\r\n", "\r"] {
