@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.4.1]
+
+### Fixed
+
+- Generated `m_*` and `t!` calls now evaluate inputs once, preserve argument evaluation order and
+  caller control flow, keep borrowed temporaries alive through rendering, and reborrow caller-owned
+  sinks and mutable formatters. Generated bindings no longer capture names from the call site, and
+  the configured `t!` fallback works without an implicit prelude or interference from other
+  in-scope `Into` methods.
+- Macro diagnostics now point to the relevant field or argument, and malformed `t!` arguments are
+  reported before message-key resolution.
+- Missing or cyclic fallback targets no longer produce misleading missing-key diagnostics for
+  lookups blocked by those errors. Local declarations and independent fallback chains are still
+  validated.
+- Repeated schema parameter names are treated as ambiguous, so their declaration order cannot
+  select a type for pattern validation or cause cascading type diagnostics.
+- `compile` now reports generated `LocaleTag` variant collisions at both source tags before code
+  generation. `extract` and `coverage` continue to accept distinct source tags that happen to map
+  to the same generated variant name.
+- Compiler diagnostics now underline multiline ranges across LF, CRLF, and CR input, align markers
+  with Unicode display width, expand tabs, and show the exclusive end position for multiline spans.
+
+### Changed
+
+- Fallback resolution now processes locales in parent-first order and reuses author-message IDs,
+  avoiding repeated chain walks and copies of inherited patterns.
+
 ## [0.4.0]
 
 ### Added

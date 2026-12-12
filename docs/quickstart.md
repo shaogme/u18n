@@ -10,10 +10,10 @@ Add the runtime to your application and the compiler as a build dependency:
 
 ```toml
 [dependencies]
-u18n = "0.4.0"
+u18n = "0.4.1"
 
 [build-dependencies]
-u18n-compiler = "0.4.0"
+u18n-compiler = "0.4.1"
 ```
 
 Create these files in the package root:
@@ -223,23 +223,6 @@ t! { name: "cart.items", locale: english, sink: &mut output, args: { count: Plur
 Sink calls return `Result<(), RenderError>` and write directly to `core::fmt::Write`. They append
 to existing content; a failure can leave a partial message in the sink. Fixed `t!` fallbacks apply
 only to text-returning calls, since a sink cannot roll back partial output.
-
-This syntax change requires migrating calls that used `=` controls, positional arguments, or
-key-first `t!` calls with extra fields:
-
-| Old call | New call |
-| --- | --- |
-| `m_key!(locale = loc, value)` | `m_key! { locale: loc, args: { value: value } }` |
-| `m_key!(locale = loc, { count, owner })` | `m_key! { locale: loc, args: { count, owner } }` |
-| `t!("key", locale = loc, { count })` | `t! { name: "key", locale: loc, args: { count } }` |
-| `t!("app.title")` | Retained for zero-parameter messages |
-
-`LocaleTag::from_str` accepts ASCII case variations and returns the authored spelling from
-`as_str()`. Source fallback targets remain case-sensitive. The Spanish `cart.hint` call above
-uses the English pattern because that key is absent from the Spanish file. Key macros link only
-their own message data; use `as_catalog()` and `Catalog::render(message_id, ...)` when a message
-ID is discovered at runtime. The dynamic API retains the shared program store, while keyed calls
-allow unused key data to be removed by linkers that garbage-collect data sections.
 
 ## CLI tools
 

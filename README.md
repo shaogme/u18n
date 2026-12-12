@@ -31,10 +31,10 @@ Add the runtime and build-time compiler to your application:
 
 ```toml
 [dependencies]
-u18n = "0.4.0"
+u18n = "0.4.1"
 
 [build-dependencies]
-u18n-compiler = "0.4.0"
+u18n-compiler = "0.4.1"
 ```
 
 Create `schema.u18n`:
