@@ -1159,6 +1159,82 @@ fn rejects_unknown_fallbacks_and_cycles() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn missing_targets_only_block_keys_that_depend_on_them() -> Result<(), Box<dyn Error>> {
+    let fixture = Fixture::new()?;
+    let schema = "schema 1; message a(); message b();";
+    let locales = [
+        ("en.u18n", "locale en fallback fr;"),
+        ("en-GB.u18n", "locale en-GB fallback en;"),
+        ("de.u18n", "locale de;"),
+        (
+            "de-AT.u18n",
+            r#"locale de-AT fallback de; message a = "A";"#,
+        ),
+    ];
+    let output = fixture.compile_locales_with_limit(schema, &locales, None)?;
+    check(!output.status.success());
+    let diagnostics = String::from_utf8(output.stderr)?;
+    check_equal(
+        diagnostics
+            .matches("fallback locale `fr` is not present")
+            .count(),
+        1,
+    );
+    check_equal(diagnostics.matches("is missing schema key").count(), 3);
+    check(diagnostics.contains("locale `de` is missing schema key `a`"));
+    check(diagnostics.contains("locale `de` is missing schema key `b`"));
+    check(diagnostics.contains("locale `de-AT` is missing schema key `b`"));
+    Ok(())
+}
+
+#[test]
+fn cycles_block_prefixes_but_not_declaration_checks() -> Result<(), Box<dyn Error>> {
+    let fixture = Fixture::new()?;
+    let schema = "schema 1; message a(); message b();";
+    let locales = [
+        ("de.u18n", "locale de fallback en;"),
+        ("en.u18n", "locale en fallback fr;"),
+        (
+            "fr.u18n",
+            r#"locale fr fallback en; message a = "{unknown}";"#,
+        ),
+        ("es.u18n", "locale es fallback es;"),
+    ];
+    let output = fixture.compile_locales_with_limit(schema, &locales, None)?;
+    check(!output.status.success());
+    let diagnostics = String::from_utf8(output.stderr)?;
+    check_equal(
+        diagnostics.matches("fallback cycle reaches locale").count(),
+        2,
+    );
+    check(diagnostics.contains("unknown schema parameter `unknown`"));
+    check(!diagnostics.contains("is missing schema key"));
+    Ok(())
+}
+
+#[test]
+fn invalid_fallbacks_are_not_coverage_gaps() -> Result<(), Box<dyn Error>> {
+    let fixture = Fixture::new()?;
+    let schema = "schema 1; message a(); message b();";
+    for (locale, cause) in [
+        ("locale fr;", "fallback locale `es` is not present"),
+        ("locale es fallback en;", "fallback cycle reaches locale"),
+    ] {
+        let locales = [
+            ("en.u18n", "locale en fallback es;"),
+            ("other.u18n", locale),
+        ];
+        let output = fixture.coverage(schema, &locales)?;
+        check(!output.status.success());
+        check(output.stdout.is_empty());
+        let diagnostics = String::from_utf8(output.stderr)?;
+        check_equal(diagnostics.matches(cause).count(), 1);
+        check(!diagnostics.contains("is missing schema key"));
+    }
+    Ok(())
+}
+
+#[test]
 fn reports_multiple_syntax_and_semantic_errors() -> Result<(), Box<dyn Error>> {
     let fixture = Fixture::new()?;
     let syntax = fixture.compile(
@@ -1213,6 +1289,6 @@ fn reports_multiple_syntax_and_semantic_errors() -> Result<(), Box<dyn Error>> {
     let unrelated_stderr = String::from_utf8(unrelated_fallback.stderr)?;
     check(unrelated_stderr.contains("unknown escape sequence"));
     check(unrelated_stderr.contains("fallback locale `de` is not present"));
-    check(unrelated_stderr.contains("locale `fr` is missing schema key `title`"));
+    check(!unrelated_stderr.contains("is missing schema key"));
     Ok(())
 }

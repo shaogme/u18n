@@ -201,7 +201,7 @@ impl Validator {
                 &mut diagnostics,
             );
         }
-        FallbackLinker::check_fallbacks(
+        let fallbacks = FallbackLinker::check_fallbacks(
             &work,
             locale_inputs,
             &locale_indices,
@@ -211,12 +211,10 @@ impl Validator {
 
         let mut messages = schema.messages.clone();
         messages.sort_by_key(|message| SchemaLinker::key_text(&message.key));
-        let locales = FallbackLinker::resolve_catalog_locales(
+        let locales = fallbacks.resolve_catalog_locales(
             FallbackContext {
                 work: &work,
-                locale_indices: &locale_indices,
                 schema_messages: &schema_messages,
-                parse_status,
                 schema_source,
                 allow_missing,
             },

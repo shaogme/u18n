@@ -141,6 +141,8 @@ Fallback edges come only from locale headers. The compiler matches targets case-
 complete source locale tags; it does not infer parents from BCP 47 subtags. It reports targets
 absent from the input set and detects directed cycles by following each locale's chain while
 recording visited nodes. A cycle is reported once, even if several starting locales reach it.
+Graph validation marks edges with absent or unparseable targets and all edges on cycles as invalid.
+An edge leading into a cycle is not itself part of the cycle.
 
 For every catalog and every schema key, resolution starts at that catalog and follows its fallback
 edge until the first locale that declares the key:
@@ -148,19 +150,22 @@ edge until the first locale that declares the key:
 ```text
 resolve(catalog, key):
     current = catalog
-    visited = empty set
-    while current exists and current is not in visited:
-        add current to visited
+    loop:
         if current has a linked declaration for key:
             return that whole linked message
+        if current has no fallback:
+            return missing
+        if current's fallback edge is invalid:
+            return blocked
         current = current's explicit fallback target
-    return missing
 ```
 
 The resolved entry records its author locale and retains its linked pattern as a whole. The compiler
 does not splice branches, text, or parameters from multiple locales. A missing key is a compile
 error for normal compilation and extraction; coverage mode preserves missing entries so it can
-report them.
+report them. A blocked lookup does not establish that a key is missing: only the underlying graph
+or syntax diagnostic is emitted. Validation of declarations and independent chains continues.
+Invalid graphs fail compilation, extraction, and coverage even if every key is declared locally.
 
 When a parse error prevents a locale from producing an AST but its header tag was successfully read,
 that tag is tracked as unavailable. This lets the compiler avoid reporting a misleading missing-key
