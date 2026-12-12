@@ -1041,3 +1041,40 @@ fn nested_fallbacks_keep_author_rules_and_independent_keyed_tables() {
     );
     assert!(!shards[2].contains("PluralKind::Cardinal"));
 }
+
+#[test]
+fn unoptimized_dynamic_and_keyed_pools_retain_nested_unicode_text() {
+    let input = CompilationInput::new(
+        SourceFile::new(
+            "schema",
+            "schema 1; message greeting(person: string, tone: string);",
+        ),
+        vec![SourceFile::new(
+            "en",
+            r#"locale en; message greeting = "你好{person, select, friend {{tone, select, formal {雪} other {café}}} other {}}✨";"#,
+        )],
+    );
+    let generated = Compiler::new(CompilerOptions::default().with_pool_limit(0))
+        .compile(input)
+        .expect("nested selects with an empty branch should compile");
+    let stats = generated.pool_statistics();
+    assert!(!stats.overlap_optimization_enabled());
+    assert_eq!(stats.keyed_optimized_shards(), 0);
+    let (dynamic, keyed) = generated
+        .source()
+        .split_once("pub static __MESSAGE_DATA_0:")
+        .expect("one keyed message shard");
+    let pool = "caféformalfriendother✨你好雪";
+    for store in [dynamic, keyed] {
+        assert!(store.contains(&format!("text_pool: {pool:?},")));
+        assert_eq!(store.matches("Instruction::Select {").count(), 2);
+        assert_eq!(store.matches("Instruction::Text {").count(), 4);
+        for literal in ["你好", "✨", "雪", "café"] {
+            let offset = pool.find(literal).expect("known UTF-8 fragment");
+            assert!(store.contains(&format!(
+                "Instruction::Text {{ offset: {offset}, length: {} }}",
+                literal.len()
+            )));
+        }
+    }
+}
