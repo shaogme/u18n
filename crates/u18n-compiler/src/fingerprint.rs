@@ -4,7 +4,7 @@ pub(super) struct Fingerprint;
 
 pub(super) struct FingerprintInput<'a> {
     pub(super) schema: &'a str,
-    pub(super) locales: &'a [LocaleInput],
+    pub(super) locales: &'a [LocaleInput<'a>],
     pub(super) registry_digest: &'a str,
     pub(super) cardinal_digest: &'a str,
     pub(super) ordinal_digest: &'a str,

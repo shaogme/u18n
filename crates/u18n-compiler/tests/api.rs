@@ -213,6 +213,45 @@ fn preserves_source_names_and_locations_in_compiler_errors() {
 }
 
 #[test]
+fn keeps_virtual_empty_locale_diagnostics_separate_from_the_schema() {
+    let input = CompilationInput::new(SourceFile::new("schema.u18n", SCHEMA_SOURCE), Vec::new());
+    let diagnostics = Compiler::new(CompilerOptions::default())
+        .compile(input)
+        .err()
+        .expect("missing locales should fail compilation")
+        .to_string();
+    assert_eq!(
+        diagnostics,
+        "<locales>:1:1: at least one locale file is required\n  \n  ^"
+    );
+}
+
+#[test]
+fn keeps_file_ids_stable_after_an_unparseable_locale() {
+    let input = CompilationInput::new(
+        SourceFile::new("schema.u18n", "schema 1;\nmessage m();"),
+        vec![
+            SourceFile::new("broken.u18n", "not a locale;"),
+            SourceFile::new("en.u18n", "locale en;\nmessage m = \"{bad}\";"),
+            SourceFile::new("copy.u18n", "locale en;\nmessage m = \"copy\";"),
+        ],
+    );
+    let diagnostics = Compiler::new(CompilerOptions::default())
+        .compile(input)
+        .err()
+        .expect("both syntax and semantic errors")
+        .to_string();
+    assert!(diagnostics.contains("broken.u18n:1:1:"));
+    assert!(diagnostics.contains("copy.u18n:1:8: duplicate source locale tag `en`"));
+    assert!(diagnostics.contains("related: en.u18n:1:8: first catalog with this source tag"));
+    assert!(diagnostics.contains("en.u18n:2:15: unknown schema parameter `bad`"));
+    assert!(
+        diagnostics
+            .contains("related: <schema>:2:1: schema signature for this message\n  message m();")
+    );
+}
+
+#[test]
 fn generated_output_is_stable_when_locale_sources_are_reordered() {
     let english = SourceFile::new("locales/en.u18n", ENGLISH_SOURCE);
     let spanish = SourceFile::new(

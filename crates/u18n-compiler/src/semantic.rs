@@ -25,9 +25,8 @@ use crate::{
 
 pub(crate) struct ValidationRequest<'a> {
     pub(crate) schema: &'a SchemaAst,
-    pub(crate) locale_inputs: &'a [LocaleInput],
+    pub(crate) locale_inputs: &'a [LocaleInput<'a>],
     pub(crate) cldr: &'a CldrData,
-    pub(crate) schema_source: &'a str,
     pub(crate) parse_status: &'a LocaleParseStatus,
     pub(crate) allow_missing: bool,
 }
@@ -42,29 +41,23 @@ impl Validator {
             schema,
             locale_inputs,
             cldr,
-            schema_source,
             parse_status,
             allow_missing,
         } = request;
         let mut diagnostics = Vec::new();
         if locale_inputs.is_empty() && !parse_status.had_errors {
-            diagnostics.push(Diagnostic::from_span(
-                "<locales>",
-                "",
-                schema.span,
+            diagnostics.push(Diagnostic::no_locales(
                 "at least one locale file is required".to_string(),
             ));
         }
         if schema.messages.is_empty() {
             diagnostics.push(Diagnostic::from_span(
-                "<schema>",
-                schema_source,
                 schema.span,
                 "schema must declare at least one message".to_string(),
             ));
         }
 
-        let schema_messages = SchemaLinker::check_schema(schema, schema_source, &mut diagnostics);
+        let schema_messages = SchemaLinker::check_schema(schema, &mut diagnostics);
         let mut source_tags: BTreeMap<String, &LocaleInput> = BTreeMap::new();
         let mut normalized_tags: BTreeMap<String, &LocaleInput> = BTreeMap::new();
         let mut duplicate_inputs = Vec::new();
@@ -73,14 +66,10 @@ impl Validator {
             if let Some(original) = source_tags.get(tag) {
                 diagnostics.push(
                     Diagnostic::from_span(
-                        &input.path,
-                        &input.source,
                         input.ast.locale.span,
                         format!("duplicate source locale tag `{tag}`"),
                     )
                     .with_related_span(
-                        &original.path,
-                        &original.source,
                         original.ast.locale.span,
                         "first catalog with this source tag",
                     ),
@@ -92,16 +81,12 @@ impl Validator {
                     if let Some(original) = normalized_tags.get(&normalized_tag) {
                         diagnostics.push(
                             Diagnostic::from_span(
-                                &input.path,
-                                &input.source,
                                 input.ast.locale.span,
                                 format!(
                                     "source locale tag `{tag}` duplicates a normalized locale tag"
                                 ),
                             )
                             .with_related_span(
-                                &original.path,
-                                &original.source,
                                 original.ast.locale.span,
                                 "first catalog with this normalized locale tag",
                             ),
@@ -128,8 +113,6 @@ impl Validator {
                     Err(message) => {
                         if kind == PluralKind::Cardinal {
                             diagnostics.push(Diagnostic::from_span(
-                                &input.path,
-                                &input.source,
                                 input.ast.locale.span,
                                 message.clone(),
                             ));
@@ -162,7 +145,6 @@ impl Validator {
             SchemaLinker::link_locale_messages(
                 &mut locale_work,
                 &schema_messages,
-                schema_source,
                 &mut diagnostics,
             );
             work.push(locale_work);
@@ -197,7 +179,6 @@ impl Validator {
             SchemaLinker::link_locale_messages(
                 &mut duplicate_work,
                 &schema_messages,
-                schema_source,
                 &mut diagnostics,
             );
         }
@@ -215,7 +196,6 @@ impl Validator {
             FallbackContext {
                 work: &work,
                 schema_messages: &schema_messages,
-                schema_source,
                 allow_missing,
             },
             &mut diagnostics,

@@ -10,7 +10,6 @@ use crate::{
 pub(super) struct FallbackContext<'a, 'input> {
     pub(super) work: &'a [LocaleWork<'input>],
     pub(super) schema_messages: &'a BTreeMap<String, &'a MessageDef>,
-    pub(super) schema_source: &'a str,
     pub(super) allow_missing: bool,
 }
 
@@ -45,8 +44,6 @@ impl FallbackLinker {
                 if matches!(resolution, KeyResolution::Missing) && !context.allow_missing {
                     diagnostics.push(
                         Diagnostic::from_span(
-                            &locale.input.path,
-                            &locale.input.source,
                             locale.input.ast.locale_span,
                             format!(
                                 "locale `{}` is missing schema key `{key}` from its fallback chain",
@@ -54,8 +51,6 @@ impl FallbackLinker {
                             ),
                         )
                         .with_related_span(
-                            "<schema>",
-                            context.schema_source,
                             definition.key.span,
                             "schema key required by this catalog",
                         ),
@@ -99,7 +94,7 @@ impl FallbackLinker {
 
     pub(super) fn check_fallbacks(
         locales: &[LocaleWork<'_>],
-        locale_inputs: &[LocaleInput],
+        locale_inputs: &[LocaleInput<'_>],
         locale_indices: &BTreeMap<String, usize>,
         unavailable_tags: &BTreeSet<String>,
         diagnostics: &mut Vec<Diagnostic>,
@@ -113,8 +108,6 @@ impl FallbackLinker {
                 && !unavailable_tags.contains(&target.source_tag)
             {
                 diagnostics.push(Diagnostic::from_span(
-                    &input.path,
-                    &input.source,
                     target.span,
                     format!(
                         "fallback locale `{}` is not present in the input set",
@@ -165,8 +158,6 @@ impl FallbackLinker {
 
     fn cycle_diagnostic(from: &LocaleWork<'_>, to: &LocaleWork<'_>) -> Diagnostic {
         Diagnostic::from_span(
-            &from.input.path,
-            &from.input.source,
             from.fallback_span.unwrap_or(from.input.ast.locale_span),
             format!(
                 "fallback cycle reaches locale `{}`",
@@ -174,8 +165,6 @@ impl FallbackLinker {
             ),
         )
         .with_related_span(
-            &to.input.path,
-            &to.input.source,
             to.input.ast.locale.span,
             "locale reached again to close this fallback cycle",
         )

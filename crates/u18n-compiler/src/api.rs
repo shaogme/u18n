@@ -4,14 +4,14 @@ use std::{
     fmt::{self, Display, Formatter},
 };
 
-use u18n_ast::SchemaAst;
+use u18n_ast::{FileId, SchemaAst};
 use u18n_locale::LocaleParser;
 use u18n_schema::SchemaParser;
 
 use crate::{
     cldr::CldrData,
     codegen::{CodeGenerator, CodegenInput, GeneratedSource as CodegenSource, GenerationConfig},
-    diagnostic::Diagnostic,
+    diagnostic::{Diagnostic, SourceMap},
     extract::Extractor,
     fingerprint::{Fingerprint, FingerprintInput},
     semantic::{LinkedCatalog, LocaleInput, LocaleParseStatus, ValidationRequest, Validator},
@@ -137,10 +137,9 @@ impl Default for CompilerOptions {
     }
 }
 
-struct ParsedCompilation {
+struct ParsedCompilation<'a> {
     schema: SchemaAst,
-    schema_source: String,
-    locale_inputs: Vec<LocaleInput>,
+    locale_inputs: Vec<LocaleInput<'a>>,
     catalog: LinkedCatalog,
     cldr: CldrData,
 }
@@ -251,7 +250,7 @@ impl Compiler {
     }
 
     pub fn compile(&self, input: CompilationInput) -> Result<GeneratedSource, CompilerError> {
-        let parsed = Self::parse_and_validate(input, false, true)?;
+        let parsed = Self::parse_and_validate(&input, false, true)?;
         self.validate_generation_options(&parsed.catalog)?;
         let generation = GenerationConfig {
             pool_limit: self.options.pool_limit,
@@ -262,7 +261,7 @@ impl Compiler {
             render_error_fallback_message: self.options.render_error_fallback_message.as_deref(),
         };
         let fingerprint = Fingerprint::calculate(FingerprintInput {
-            schema: &parsed.schema_source,
+            schema: input.schema().contents(),
             locales: &parsed.locale_inputs,
             registry_digest: parsed.cldr.registry_digest(),
             cardinal_digest: parsed.cldr.cardinal_digest(),
@@ -314,7 +313,7 @@ impl Compiler {
         input: CompilationInput,
         source_locale: &str,
     ) -> Result<String, CompilerError> {
-        let parsed = Self::parse_and_validate(input, false, false)?;
+        let parsed = Self::parse_and_validate(&input, false, false)?;
         Extractor::extract(
             &parsed.schema,
             &parsed.catalog,
@@ -325,29 +324,21 @@ impl Compiler {
     }
 
     pub fn coverage(&self, input: CompilationInput) -> Result<String, CompilerError> {
-        let parsed = Self::parse_and_validate(input, true, false)?;
+        let parsed = Self::parse_and_validate(&input, true, false)?;
         Extractor::coverage(&parsed.catalog).map_err(CompilerError::new)
     }
 
     fn parse_and_validate(
-        input: CompilationInput,
+        input: &CompilationInput,
         allow_missing: bool,
         combine_parse_diagnostics: bool,
-    ) -> Result<ParsedCompilation, CompilerError> {
+    ) -> Result<ParsedCompilation<'_>, CompilerError> {
         let CompilationInput { schema, locales } = input;
         let schema_parse = SchemaParser::parse_collect(&schema.contents, 0);
         let mut parse_diagnostics = schema_parse
             .errors
             .into_iter()
-            .map(|error| {
-                Diagnostic::at(
-                    &schema.name,
-                    &schema.contents,
-                    error.start,
-                    error.end,
-                    error.message,
-                )
-            })
+            .map(|error| Diagnostic::at(FileId(0), error.start, error.end, error.message))
             .collect::<Vec<_>>();
         let schema_ast = schema_parse.ast;
         let mut locale_inputs = Vec::new();
@@ -356,7 +347,7 @@ impl Compiler {
             unavailable_tags: BTreeSet::new(),
         };
 
-        for (index, locale) in locales.into_iter().enumerate() {
+        for (index, locale) in locales.iter().enumerate() {
             let file_id = u32::try_from(index + 1)
                 .map_err(|_| CompilerError::new("too many locale files"))?;
             let parsed = LocaleParser::parse_collect(&locale.contents, file_id);
@@ -368,8 +359,7 @@ impl Compiler {
             }
             parse_diagnostics.extend(parsed.errors().iter().map(|error| {
                 Diagnostic::at(
-                    &locale.name,
-                    &locale.contents,
+                    FileId(file_id),
                     error.start(),
                     error.end(),
                     error.message().to_string(),
@@ -377,8 +367,7 @@ impl Compiler {
             }));
             if let Some(ast) = parsed.into_ast() {
                 locale_inputs.push(LocaleInput {
-                    path: locale.name,
-                    source: locale.contents,
+                    source: locale.contents(),
                     ast,
                 });
             }
@@ -388,10 +377,10 @@ impl Compiler {
             if parse_diagnostics.is_empty() {
                 return Err(CompilerError::new("schema parser did not produce an AST"));
             }
-            return Err(Self::render_diagnostics(parse_diagnostics));
+            return Err(Self::render_diagnostics(input, &parse_diagnostics));
         };
         if !combine_parse_diagnostics && !parse_diagnostics.is_empty() {
-            return Err(Self::render_diagnostics(parse_diagnostics));
+            return Err(Self::render_diagnostics(input, &parse_diagnostics));
         }
 
         let cldr = CldrData::load()
@@ -400,7 +389,6 @@ impl Compiler {
             schema: &schema_ast,
             locale_inputs: &locale_inputs,
             cldr: &cldr,
-            schema_source: &schema.contents,
             parse_status: &locale_parse_status,
             allow_missing,
         }) {
@@ -408,31 +396,24 @@ impl Compiler {
             Err(diagnostics) => {
                 if combine_parse_diagnostics {
                     parse_diagnostics.extend(diagnostics);
-                    return Err(Self::render_diagnostics(parse_diagnostics));
+                    return Err(Self::render_diagnostics(input, &parse_diagnostics));
                 }
-                return Err(Self::render_diagnostics(diagnostics));
+                return Err(Self::render_diagnostics(input, &diagnostics));
             }
         };
         if !parse_diagnostics.is_empty() {
-            return Err(Self::render_diagnostics(parse_diagnostics));
+            return Err(Self::render_diagnostics(input, &parse_diagnostics));
         }
 
         Ok(ParsedCompilation {
             schema: schema_ast,
-            schema_source: schema.contents,
             locale_inputs,
             catalog,
             cldr,
         })
     }
 
-    fn render_diagnostics(diagnostics: Vec<Diagnostic>) -> CompilerError {
-        CompilerError::new(
-            diagnostics
-                .into_iter()
-                .map(Diagnostic::render_owned)
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
+    fn render_diagnostics(input: &CompilationInput, diagnostics: &[Diagnostic]) -> CompilerError {
+        CompilerError::new(SourceMap::new(input).render(diagnostics))
     }
 }
