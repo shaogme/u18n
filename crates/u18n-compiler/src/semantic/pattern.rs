@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use u18n_ast::{
-    ArgumentType, FormatOptions, Identifier, Pattern, PatternPart, PluralBranch, PluralCase,
-    PluralCategory, PluralKind, SelectBranch, Span,
+    ArgumentType, FormatOptions, Identifier, ParameterDef, Pattern, PatternPart, PluralBranch,
+    PluralCase, PluralCategory, PluralKind, SelectBranch, Span,
 };
 
 use crate::{
@@ -10,20 +10,19 @@ use crate::{
     diagnostic::Diagnostic,
     semantic::model::{
         LinkedPattern, LinkedPatternPart, LinkedPluralBranch, LinkedSelectBranch, ParameterBinding,
+        SchemaSignature,
     },
 };
 
 pub(super) struct PatternLinkContext<'a> {
-    pub(super) schema_message_span: Span,
-    pub(super) parameters: &'a BTreeMap<String, ParameterBinding>,
+    pub(super) signature: &'a SchemaSignature<'a>,
     pub(super) rules: &'a BTreeMap<PluralKind, RuleSetData>,
     pub(super) rule_set_indices: &'a BTreeMap<PluralKind, u32>,
     pub(super) rule_errors: &'a BTreeMap<PluralKind, String>,
 }
 
 pub(super) struct PatternLinker<'a> {
-    schema_message_span: Span,
-    parameters: &'a BTreeMap<String, ParameterBinding>,
+    signature: &'a SchemaSignature<'a>,
     rules: &'a BTreeMap<PluralKind, RuleSetData>,
     rule_set_indices: &'a BTreeMap<PluralKind, u32>,
     rule_errors: &'a BTreeMap<PluralKind, String>,
@@ -36,17 +35,14 @@ impl<'a> PatternLinker<'a> {
         diagnostics: &'a mut Vec<Diagnostic>,
     ) -> Self {
         Self {
-            schema_message_span: context.schema_message_span,
-            parameters: context.parameters,
+            signature: context.signature,
             rules: context.rules,
             rule_set_indices: context.rule_set_indices,
             rule_errors: context.rule_errors,
             diagnostics,
         }
     }
-}
 
-impl PatternLinker<'_> {
     pub(super) fn link(&mut self, pattern: &Pattern, inside_plural: bool) -> LinkedPattern {
         let parts = pattern
             .parts
@@ -69,7 +65,7 @@ impl PatternLinker<'_> {
                 } => {
                     let slot = match kind {
                         PluralKind::Cardinal => self.bind_cardinal(name),
-                        PluralKind::Ordinal => self.bind(name, Some(ArgumentType::OrdinalCount)),
+                        PluralKind::Ordinal => self.bind(name, ArgumentType::OrdinalCount),
                     };
                     let categories = self
                         .rules
@@ -107,7 +103,7 @@ impl PatternLinker<'_> {
                     branches,
                     span,
                 } => {
-                    let slot = self.bind(name, Some(ArgumentType::String));
+                    let slot = self.bind(name, ArgumentType::String);
                     self.check_select_branches(branches);
                     let linked_branches = branches
                         .iter()
@@ -130,14 +126,10 @@ impl PatternLinker<'_> {
                 } => {
                     let slot = match options {
                         FormatOptions::Decimal { .. } => self.bind_decimal(name),
-                        FormatOptions::Currency { .. } => {
-                            self.bind(name, Some(ArgumentType::Money))
-                        }
-                        FormatOptions::Date { .. } => self.bind(name, Some(ArgumentType::Date)),
-                        FormatOptions::Time { .. } => self.bind(name, Some(ArgumentType::Time)),
-                        FormatOptions::Instant { .. } => {
-                            self.bind(name, Some(ArgumentType::Instant))
-                        }
+                        FormatOptions::Currency { .. } => self.bind(name, ArgumentType::Money),
+                        FormatOptions::Date { .. } => self.bind(name, ArgumentType::Date),
+                        FormatOptions::Time { .. } => self.bind(name, ArgumentType::Time),
+                        FormatOptions::Instant { .. } => self.bind(name, ArgumentType::Instant),
                     };
                     LinkedPatternPart::Format {
                         slot,
@@ -162,23 +154,30 @@ impl PatternLinker<'_> {
         }
     }
 
-    fn bind(&mut self, name: &Identifier, expected_type: Option<ArgumentType>) -> u32 {
-        let Some(binding) = self.parameters.get(&name.text) else {
-            self.diagnostics.push(
-                Diagnostic::from_span(
-                    name.span,
-                    format!("unknown schema parameter `{}`", name.text),
-                )
-                .with_related_span(
-                    self.schema_message_span,
-                    "schema signature for this message",
-                ),
-            );
+    fn resolve_parameter(&mut self, name: &Identifier) -> Option<(u32, &'a ParameterDef)> {
+        match self.signature.parameters.get(name.text.as_str()) {
+            Some(ParameterBinding::Unique { slot, parameter }) => Some((*slot, *parameter)),
+            // The schema error already prevents code generation. Neither declaration's type
+            // is authoritative, but independent checks in the surrounding pattern still run.
+            Some(ParameterBinding::Ambiguous { .. }) => None,
+            None => {
+                self.diagnostics.push(
+                    Diagnostic::from_span(
+                        name.span,
+                        format!("unknown schema parameter `{}`", name.text),
+                    )
+                    .with_related_span(self.signature.span, "schema signature for this message"),
+                );
+                None
+            }
+        }
+    }
+
+    fn bind(&mut self, name: &Identifier, expected_type: ArgumentType) -> u32 {
+        let Some((slot, binding)) = self.resolve_parameter(name) else {
             return 0;
         };
-        if let Some(expected_type) = expected_type
-            && binding.argument_type != expected_type
-        {
+        if binding.argument_type != expected_type {
             let expected = Self::type_name(expected_type);
             self.diagnostics.push(
                 Diagnostic::from_span(
@@ -192,12 +191,12 @@ impl PatternLinker<'_> {
                 .with_related_span(binding.type_span, "parameter type declared here"),
             );
         }
-        binding.slot
+        slot
     }
 
     fn bind_plain(&mut self, name: &Identifier) -> u32 {
-        let Some(binding) = self.parameters.get(&name.text) else {
-            return self.bind(name, None);
+        let Some((slot, binding)) = self.resolve_parameter(name) else {
+            return 0;
         };
         if !matches!(
             binding.argument_type,
@@ -219,12 +218,12 @@ impl PatternLinker<'_> {
                 .with_related_span(binding.type_span, "parameter type declared here"),
             );
         }
-        binding.slot
+        slot
     }
 
     fn bind_cardinal(&mut self, name: &Identifier) -> u32 {
-        let Some(binding) = self.parameters.get(&name.text) else {
-            return self.bind(name, None);
+        let Some((slot, binding)) = self.resolve_parameter(name) else {
+            return 0;
         };
         if !matches!(
             binding.argument_type,
@@ -242,12 +241,12 @@ impl PatternLinker<'_> {
                 .with_related_span(binding.type_span, "parameter type declared here"),
             );
         }
-        binding.slot
+        slot
     }
 
     fn bind_decimal(&mut self, name: &Identifier) -> u32 {
-        let Some(binding) = self.parameters.get(&name.text) else {
-            return self.bind(name, None);
+        let Some((slot, binding)) = self.resolve_parameter(name) else {
+            return 0;
         };
         if !matches!(
             binding.argument_type,
@@ -268,7 +267,7 @@ impl PatternLinker<'_> {
                 ),
             );
         }
-        binding.slot
+        slot
     }
 
     fn check_plural_branches(

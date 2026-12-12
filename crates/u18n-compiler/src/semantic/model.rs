@@ -6,7 +6,7 @@ use std::{
     vec::Vec,
 };
 
-use u18n_ast::{ArgumentType, LocaleAst, MessageDef, MessageKey, PluralKind, Span};
+use u18n_ast::{LocaleAst, MessageDef, MessageKey, ParameterDef, PluralKind, Span};
 
 use crate::cldr::RuleSetData;
 
@@ -49,10 +49,20 @@ pub(crate) struct LinkedCatalog {
     pub(crate) rule_sets: Vec<RuleSetData>,
 }
 
-pub(super) struct ParameterBinding {
-    pub(super) slot: u32,
-    pub(super) argument_type: ArgumentType,
-    pub(super) type_span: Span,
+pub(super) enum ParameterBinding<'a> {
+    Unique {
+        slot: u32,
+        parameter: &'a ParameterDef,
+    },
+    Ambiguous {
+        first_span: Span,
+    },
+}
+
+pub(super) struct SchemaSignature<'a> {
+    pub(super) key: &'a MessageKey,
+    pub(super) span: Span,
+    pub(super) parameters: BTreeMap<&'a str, ParameterBinding<'a>>,
 }
 
 pub(super) struct LocaleWork<'a> {
