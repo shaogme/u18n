@@ -150,20 +150,19 @@ recording visited nodes. A cycle is reported once, even if several starting loca
 Graph validation marks edges with absent or unparseable targets and all edges on cycles as invalid.
 An edge leading into a cycle is not itself part of the cycle.
 
-For every catalog and every schema key, resolution starts at that catalog and follows its fallback
-edge until the first locale that declares the key:
+The iterative graph walk records each locale once, after its parent. Once invalid edges have
+been cut, each locale can reuse its parent's completed row of schema-key resolutions without
+walking the same chain for every key. Each cell stores an author-message ID, missing, or blocked;
+the linked pattern is stored only once per authored declaration. Diagnostics are emitted in
+locale and schema-key order, independently of the graph walk.
 
 ```text
-resolve(catalog, key):
-    current = catalog
-    loop:
-        if current has a linked declaration for key:
-            return that whole linked message
-        if current has no fallback:
-            return missing
-        if current's fallback edge is invalid:
-            return blocked
-        current = current's explicit fallback target
+for locale in parent_first_order:
+    if no fallback:       row = all missing
+    if invalid edge:      row = all blocked
+    if valid edge:        row = copy of parent row
+    for each local declaration:
+        row[key] = author-message ID
 ```
 
 The resolved entry records its author locale and retains its linked pattern as a whole. The compiler
@@ -181,7 +180,8 @@ syntax diagnostic remains the cause to fix.
 ## Program interning, lowering, and table layout
 
 Before emission, schema messages are sorted by dotted key and assigned numeric message IDs in that
-order. The compiler builds a deterministic structural key for every resolved pattern. The key
+order. The compiler builds a deterministic structural key once per authored pattern and reuses
+it for the dynamic store and keyed shards. The key
 includes text, schema argument slots, selector kinds and cases, complete branch bodies, format
 options, and the canonical contents of referenced plural rule sets. It excludes message keys, locale
 tags, source spans, and author tags. Plural and select branches are sorted using the same order as
@@ -190,7 +190,8 @@ different programs. The ordered set of keys assigns stable program IDs.
 
 Equivalent plural rule sets are interned by canonical contents. Program plural nodes refer to those
 shared rule sets, preserving the rule semantics of the pattern author even when a locale inherits
-the program.
+the program. During lowering, each store borrows only its referenced rule sets from the compiler's
+source table. The emitted Rust tables remain independent.
 
 The dynamic shared store contains one argument-count signature per schema message ID, one
 instruction range per unique program ID, the flattened instruction and selector tables, the

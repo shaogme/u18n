@@ -20,30 +20,46 @@ pub(crate) struct LocaleParseStatus {
     pub(crate) unavailable_tags: BTreeSet<String>,
 }
 
-#[derive(Clone)]
 pub(crate) struct LinkedPattern {
     pub(crate) parts: Vec<LinkedPatternPart>,
     pub(crate) span: Span,
 }
 
-#[derive(Clone)]
 pub(crate) struct LinkedMessage {
-    pub(crate) key: MessageKey,
+    pub(crate) key: String,
     pub(crate) pattern: LinkedPattern,
     pub(crate) author_locale: String,
 }
 
-pub(crate) struct ResolvedMessage {
-    pub(crate) key: MessageKey,
-    pub(crate) message: Option<LinkedMessage>,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum KeyResolution {
+    Resolved(usize),
+    Missing,
+    Blocked,
+}
+
+impl KeyResolution {
+    // Both the linked message pool and its codegen index use the same author IDs.
+    pub(crate) fn lookup<T>(self, table: &[T]) -> Result<Option<&T>, String> {
+        match self {
+            Self::Resolved(id) => table
+                .get(id)
+                .map(Some)
+                .ok_or_else(|| "resolved message has an invalid author ID".to_string()),
+            Self::Missing => Ok(None),
+            Self::Blocked => Err("invalid fallback edge reached a validated catalog".to_string()),
+        }
+    }
 }
 
 pub(crate) struct LinkedLocale {
-    pub(crate) ast: LocaleAst,
-    pub(crate) messages: Vec<ResolvedMessage>,
+    pub(crate) locale_tag: String,
+    pub(crate) fallback: Option<String>,
+    pub(crate) messages: Vec<KeyResolution>,
 }
 
 pub(crate) struct LinkedCatalog {
+    pub(crate) authored: Vec<LinkedMessage>,
     pub(crate) messages: Vec<MessageDef>,
     pub(crate) locales: Vec<LinkedLocale>,
     pub(crate) rule_sets: Vec<RuleSetData>,
@@ -72,7 +88,7 @@ pub(super) struct LocaleWork<'a> {
     pub(super) rules: BTreeMap<PluralKind, RuleSetData>,
     pub(super) rule_set_indices: BTreeMap<PluralKind, u32>,
     pub(super) rule_errors: BTreeMap<PluralKind, String>,
-    pub(super) messages: BTreeMap<String, LinkedMessage>,
+    pub(super) messages: BTreeMap<String, usize>,
 }
 
 mod linked_parts {
@@ -82,21 +98,18 @@ mod linked_parts {
 
     use super::LinkedPattern;
 
-    #[derive(Clone)]
     pub(crate) struct LinkedPluralBranch {
         pub(crate) case: PluralCase,
         pub(crate) pattern: LinkedPattern,
         pub(crate) span: Span,
     }
 
-    #[derive(Clone)]
     pub(crate) struct LinkedSelectBranch {
         pub(crate) value: String,
         pub(crate) pattern: LinkedPattern,
         pub(crate) span: Span,
     }
 
-    #[derive(Clone)]
     pub(crate) enum LinkedPatternPart {
         Text {
             value: String,

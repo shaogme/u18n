@@ -44,8 +44,8 @@ pub(super) struct EmissionInput<'a> {
     pub(super) main_parents: &'a BTreeMap<String, String>,
     pub(super) generation: GenerationConfig<'a>,
     pub(super) locales: &'a [LoweredLocale],
-    pub(super) store: &'a LoweredProgramStore,
-    pub(super) message_shards: &'a [LoweredMessageShard],
+    pub(super) store: &'a LoweredProgramStore<'a>,
+    pub(super) message_shards: &'a [LoweredMessageShard<'a>],
     pub(super) final_fallback: Option<&'a LoweredLocale>,
     pub(super) text_pool: &'a str,
     pub(super) formatted_keys: &'a BTreeSet<String>,
@@ -158,8 +158,8 @@ impl SourceEmitter {
     fn emit_catalogs(
         output: &mut String,
         locales: &[LoweredLocale],
-        store: &LoweredProgramStore,
-        message_shards: &[LoweredMessageShard],
+        store: &LoweredProgramStore<'_>,
+        message_shards: &[LoweredMessageShard<'_>],
         text_pool: &str,
     ) -> Result<(), FmtError> {
         writeln!(output, "/// Generated catalogs and locale handles.")?;
@@ -240,7 +240,7 @@ impl SourceEmitter {
 
     fn emit_message_shard(
         output: &mut String,
-        shard: &LoweredMessageShard,
+        shard: &LoweredMessageShard<'_>,
     ) -> Result<(), FmtError> {
         writeln!(
             output,
@@ -546,7 +546,7 @@ impl SourceEmitter {
 
     fn emit_rule_sets(
         output: &mut String,
-        rules: &[RuleSetData],
+        rules: &[&RuleSetData],
         indent: usize,
     ) -> Result<(), FmtError> {
         writeln!(output, "{}rule_sets: &[", " ".repeat(indent))?;
@@ -753,7 +753,7 @@ impl SourceEmitter {
         }
     }
 
-    fn store_imports(store: &LoweredProgramStore) -> Vec<&'static str> {
+    fn store_imports(store: &LoweredProgramStore<'_>) -> Vec<&'static str> {
         let mut imports = vec![
             "LocaleProgram",
             "MessageData",
