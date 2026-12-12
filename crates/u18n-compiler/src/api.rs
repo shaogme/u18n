@@ -252,6 +252,8 @@ impl Compiler {
     pub fn compile(&self, input: CompilationInput) -> Result<GeneratedSource, CompilerError> {
         let parsed = Self::parse_and_validate(&input, false, true)?;
         self.validate_generation_options(&parsed.catalog)?;
+        let locale_variants = CodeGenerator::locale_variants(&parsed.catalog.locales)
+            .map_err(|diagnostics| Self::render_diagnostics(&input, &diagnostics))?;
         let generation = GenerationConfig {
             pool_limit: self.options.pool_limit,
             atomic_locale: self.options.atomic_locale,
@@ -272,6 +274,7 @@ impl Compiler {
         });
         let generated = CodeGenerator::generate(CodegenInput {
             catalog: &parsed.catalog,
+            locale_variants: &locale_variants,
             fingerprint: &fingerprint,
             registry_digest: parsed.cldr.registry_digest(),
             cardinal_digest: parsed.cldr.cardinal_digest(),

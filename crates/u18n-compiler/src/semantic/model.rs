@@ -54,6 +54,7 @@ impl KeyResolution {
 
 pub(crate) struct LinkedLocale {
     pub(crate) locale_tag: String,
+    pub(crate) locale_tag_span: Span,
     pub(crate) fallback: Option<String>,
     pub(crate) messages: Vec<KeyResolution>,
 }

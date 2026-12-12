@@ -35,6 +35,7 @@ pub(super) struct SourceEmitter;
 
 pub(super) struct EmissionInput<'a> {
     pub(super) catalog: &'a LinkedCatalog,
+    pub(super) locale_variants: &'a [String],
     pub(super) fingerprint: &'a str,
     pub(super) registry_digest: &'a str,
     pub(super) cardinal_digest: &'a str,
@@ -77,6 +78,7 @@ impl SourceEmitter {
         LocaleTagEmitter::emit(
             &mut module_source,
             input.locales,
+            input.locale_variants,
             input.main_parents,
             input.generation.locale_tag_fallback,
         )?;

@@ -1337,3 +1337,34 @@ fn reports_multiple_syntax_and_semantic_errors() -> Result<(), Box<dyn Error>> {
     check(!unrelated_stderr.contains("is missing schema key"));
     Ok(())
 }
+
+#[test]
+fn locale_variant_collisions_name_both_input_files_before_writing_rust()
+-> Result<(), Box<dyn Error>> {
+    let fixture = Fixture::new()?;
+    let output = fixture.compile_locales_with_limit(
+        "schema 1; message title();",
+        &[
+            ("a.u18n", "locale en-x-12; message title = \"Joined\";"),
+            ("b.u18n", "\r\nlocale en-x-1-2; message title = \"Split\";"),
+        ],
+        None,
+    )?;
+    check(!output.status.success());
+    check(output.stdout.is_empty());
+    check(!fixture.root.join("generated.rs").exists());
+    let diagnostic = String::from_utf8(output.stderr)?;
+    check_equal(
+        diagnostic
+            .matches("generated LocaleTag variant `EnX12`")
+            .count(),
+        1,
+    );
+    check(diagnostic.contains(&format!("{}:1:8:", fixture.root.join("a.u18n").display())));
+    check(diagnostic.contains(&format!(
+        "related: {}:2:8:",
+        fixture.root.join("b.u18n").display()
+    )));
+    check(!diagnostic.contains("duplicate source locale"));
+    Ok(())
+}

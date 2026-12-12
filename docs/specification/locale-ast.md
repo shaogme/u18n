@@ -87,9 +87,12 @@ Generated `LocaleTag` is a public closed enum with one unit variant per source l
 generated module. Variant names concatenate normalized subtags, uppercasing each subtag's first
 ASCII letter and lowercasing its remaining letters. For example, `en` becomes `En`, `es-419` becomes
 `Es419`, `en-x-private` becomes `EnXPrivate`, and `zh-Hant-HK` becomes `ZhHantHk`. Variant-name
-collisions are rejected before source emission. The variant set depends on the locale inputs, and
-callers can match exhaustively on it. `from_str` accepts any ASCII casing of an included source tag
-and distinguishes malformed or extension-rejected requests from valid tags without an exact catalog.
+collisions are rejected by `compile` before program lowering, with locations for both source tags.
+For example, `en-x-12` and `en-x-1-2` both produce `EnX12`. They remain distinct catalogs for
+`extract` and `coverage`, which do not generate Rust variants. The variant set depends on the
+locale inputs, and callers can match exhaustively on it. `from_str` accepts any ASCII casing of an
+included source tag and distinguishes malformed or extension-rejected requests from valid tags
+without an exact catalog.
 `LocaleTag::fallback` is included only when locale-tag fallback generation is enabled. It returns a
 parse error for malformed input; it first checks the case-insensitive source-locale index, then the
 numeric semantic CLDR main-parent index when the candidate is representable, then tries structural
