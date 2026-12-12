@@ -99,3 +99,92 @@ fn argument_short_circuiting_stays_in_the_callers_scope() {
         assert_eq!(output, "Total: 12 USD");
     }
 }
+
+#[test]
+fn fallback_ignores_other_into_methods_in_scope() {
+    trait OtherConversion {
+        fn into(self) -> &'static str;
+    }
+
+    impl OtherConversion for &'static str {
+        fn into(self) -> &'static str {
+            "unrelated conversion"
+        }
+    }
+
+    let amount = Decimal::new(1234, 2);
+    let charge = Money::new(amount, "USD").expect("valid currency");
+    let result = t! {
+        name: "cart.typed_total", locale: LocaleTag::En, args: { amount, charge }
+    };
+    assert_eq!(OtherConversion::into("test"), "unrelated conversion");
+    assert!(matches!(result, Cow::Borrowed("Unable to render message")));
+}
+
+#[test]
+fn mutable_formatters_can_be_reused_after_both_macro_entry_points() {
+    fn concrete(formatter: &mut RequestFormatter, charge: Money<'_>) {
+        let amount = charge.amount();
+        let direct = m_cart_styped_utotal! {
+            locale: LocaleTag::En, formatter: formatter, args: { amount, charge }
+        };
+        assert_eq!(direct.as_deref(), Ok("Total: en; charge: en"));
+        let mut output = String::new();
+        let dispatched = t! {
+            name: "cart.typed_total", locale: LocaleTag::En, formatter: formatter,
+            sink: &mut output, args: { amount, charge }
+        };
+        assert_eq!(dispatched, Ok(()));
+        assert_eq!(output, "Total: en; charge: en");
+        trait_object(formatter, charge);
+    }
+
+    fn trait_object(formatter: &mut dyn Formatter, charge: Money<'_>) {
+        let amount = charge.amount();
+        let mut output = String::new();
+        let direct = m_cart_styped_utotal! {
+            locale: LocaleTag::En, sink: &mut output, formatter: formatter,
+            args: { amount, charge }
+        };
+        assert_eq!(direct, Ok(()));
+        assert_eq!(output, "Total: en; charge: en");
+
+        let mut evaluations = 0;
+        let dispatched = t! {
+            name: "cart.typed_total", locale: LocaleTag::En,
+            formatter: { evaluations += 1; formatter }, args: { amount, charge }
+        };
+        assert_eq!(dispatched, output);
+        assert_eq!(evaluations, 1);
+
+        let shared: &dyn Formatter = formatter;
+        let again = m_cart_styped_utotal! {
+            locale: LocaleTag::En, formatter: shared, args: { amount, charge }
+        };
+        assert_eq!(again.as_deref(), Ok(output.as_str()));
+    }
+
+    let charge = Money::new(Decimal::new(1234, 2), "USD").expect("valid currency");
+    concrete(&mut RequestFormatter, charge);
+}
+
+#[test]
+fn temporary_formatters_are_evaluated_once_per_call() {
+    let amount = Decimal::new(1234, 2);
+    let charge = Money::new(amount, "USD").expect("valid currency");
+    let mut evaluations = 0;
+    let mut make_formatter = || {
+        evaluations += 1;
+        RequestFormatter
+    };
+    let direct = m_cart_styped_utotal! {
+        locale: LocaleTag::En, formatter: &make_formatter(), args: { amount, charge }
+    };
+    assert_eq!(direct.as_deref(), Ok("Total: en; charge: en"));
+    let dispatched = t! {
+        name: "cart.typed_total", locale: LocaleTag::En,
+        formatter: &make_formatter(), args: { amount, charge }
+    };
+    assert_eq!(dispatched, "Total: en; charge: en");
+    assert_eq!(evaluations, 2);
+}

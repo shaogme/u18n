@@ -130,7 +130,7 @@ impl TranslationDispatcher {
         };
         Ok(match invocation.render_error_fallback_message {
             Some(fallback) if !has_sink => {
-                quote!((#dispatch).unwrap_or_else(|_| #fallback.into()))
+                quote!((#dispatch).unwrap_or_else(|_| ::core::convert::Into::into(#fallback)))
             }
             None => dispatch,
             Some(_) => dispatch,
