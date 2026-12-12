@@ -831,6 +831,33 @@ fn rejects_missing_schema_messages_with_a_source_location() -> Result<(), Box<dy
 }
 
 #[test]
+fn highlights_multiline_plural_errors_one_line_at_a_time() -> Result<(), Box<dyn Error>> {
+    let fixture = Fixture::new()?;
+    for eol in ["\n", "\r\n", "\r"] {
+        let locale = [
+            "locale en;",
+            "message m = \"{n, plural,",
+            "    other {# items}",
+            "}\";",
+        ]
+        .join(eol);
+        let output = fixture.compile("schema 1; message m(n: plural_count);", &locale)?;
+        check(!output.status.success());
+        let diagnostic = String::from_utf8(output.stderr)?;
+        check(diagnostic.trim_end().ends_with(concat!(
+            "locale.u18n:2:14: plural expression is missing category `one` (ends at 4:2)\n",
+            "  message m = \"{n, plural,\n",
+            "               ^^^^^^^^^^^\n",
+            "      other {# items}\n",
+            "  ^^^^^^^^^^^^^^^^^^^\n",
+            "  }\";\n",
+            "  ^"
+        )));
+    }
+    Ok(())
+}
+
+#[test]
 fn validates_plural_types_and_exact_cardinal_branch_sets() -> Result<(), Box<dyn Error>> {
     let fixture = Fixture::new()?;
     let type_error = fixture.compile(

@@ -49,6 +49,10 @@ type checking, tag registration, category completeness, and fallback checks afte
 Diagnostics retain a source label and span. Parse diagnostics use the supplied source path; some
 schema-wide semantic diagnostics use the `<schema>` label and empty-locale diagnostics use
 `<locales>`. Cross-AST diagnostics can attach the matching schema declaration as a related location.
+Primary and related labels share source text and a lazily built line index per input file. Locations
+use one-based line and Unicode scalar column numbers. Excerpts expand tabs to four-column stops
+and align markers to display cells. Multiline ranges report the exclusive end position, underline
+only the selected lines, and elide interior lines when more than three lines are selected.
 No spans are copied into generated runtime tables.
 
 ## Locale identity and CLDR rule lookup

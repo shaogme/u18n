@@ -10,7 +10,7 @@ impl Extractor {
     pub(super) fn extract(
         schema: &SchemaAst,
         catalog: &LinkedCatalog,
-        locales: &[LocaleInput],
+        locales: &[LocaleInput<'_>],
         source_locale: &str,
     ) -> Result<String, String> {
         let mut locale_map = BTreeMap::new();
@@ -107,7 +107,7 @@ impl Extractor {
 
     fn pattern_source<'locale>(
         pattern: &LinkedPattern,
-        locale: &'locale LocaleInput,
+        locale: &'locale LocaleInput<'_>,
     ) -> Result<&'locale str, String> {
         let start = usize::try_from(pattern.span.start)
             .map_err(|_| "pattern span exceeds the host index limit".to_string())?;

@@ -14,9 +14,6 @@ use crate::{
 };
 
 pub(super) struct PatternLinkContext<'a> {
-    pub(super) path: &'a str,
-    pub(super) source: &'a str,
-    pub(super) schema_source: &'a str,
     pub(super) schema_message_span: Span,
     pub(super) parameters: &'a BTreeMap<String, ParameterBinding>,
     pub(super) rules: &'a BTreeMap<PluralKind, RuleSetData>,
@@ -25,9 +22,6 @@ pub(super) struct PatternLinkContext<'a> {
 }
 
 pub(super) struct PatternLinker<'a> {
-    path: &'a str,
-    source: &'a str,
-    schema_source: &'a str,
     schema_message_span: Span,
     parameters: &'a BTreeMap<String, ParameterBinding>,
     rules: &'a BTreeMap<PluralKind, RuleSetData>,
@@ -42,9 +36,6 @@ impl<'a> PatternLinker<'a> {
         diagnostics: &'a mut Vec<Diagnostic>,
     ) -> Self {
         Self {
-            path: context.path,
-            source: context.source,
-            schema_source: context.schema_source,
             schema_message_span: context.schema_message_span,
             parameters: context.parameters,
             rules: context.rules,
@@ -86,12 +77,8 @@ impl PatternLinker<'_> {
                         .map(|rules| rules.categories.as_slice())
                         .unwrap_or(&[]);
                     if let Some(message) = self.rule_errors.get(kind) {
-                        self.diagnostics.push(Diagnostic::from_span(
-                            self.path,
-                            self.source,
-                            *span,
-                            message.clone(),
-                        ));
+                        self.diagnostics
+                            .push(Diagnostic::from_span(*span, message.clone()));
                     } else {
                         self.check_plural_branches(branches, *span, categories);
                     }
@@ -161,8 +148,6 @@ impl PatternLinker<'_> {
                 PatternPart::Pound { span } => {
                     if !inside_plural {
                         self.diagnostics.push(Diagnostic::from_span(
-                            self.path,
-                            self.source,
                             *span,
                             "`#` is only valid inside a plural or ordinal branch".to_string(),
                         ));
@@ -181,14 +166,10 @@ impl PatternLinker<'_> {
         let Some(binding) = self.parameters.get(&name.text) else {
             self.diagnostics.push(
                 Diagnostic::from_span(
-                    self.path,
-                    self.source,
                     name.span,
                     format!("unknown schema parameter `{}`", name.text),
                 )
                 .with_related_span(
-                    "<schema>",
-                    self.schema_source,
                     self.schema_message_span,
                     "schema signature for this message",
                 ),
@@ -201,8 +182,6 @@ impl PatternLinker<'_> {
             let expected = Self::type_name(expected_type);
             self.diagnostics.push(
                 Diagnostic::from_span(
-                    self.path,
-                    self.source,
                     name.span,
                     format!(
                         "selector `{}` has type `{}`; expected `{expected}`",
@@ -210,12 +189,7 @@ impl PatternLinker<'_> {
                         Self::type_name(binding.argument_type)
                     ),
                 )
-                .with_related_span(
-                    "<schema>",
-                    self.schema_source,
-                    binding.type_span,
-                    "parameter type declared here",
-                ),
+                .with_related_span(binding.type_span, "parameter type declared here"),
             );
         }
         binding.slot
@@ -235,8 +209,6 @@ impl PatternLinker<'_> {
         ) {
             self.diagnostics.push(
                 Diagnostic::from_span(
-                    self.path,
-                    self.source,
                     name.span,
                     format!(
                         "parameter `{}` of type `{}` requires a typed format operation",
@@ -244,12 +216,7 @@ impl PatternLinker<'_> {
                         Self::type_name(binding.argument_type)
                     ),
                 )
-                .with_related_span(
-                    "<schema>",
-                    self.schema_source,
-                    binding.type_span,
-                    "parameter type declared here",
-                ),
+                .with_related_span(binding.type_span, "parameter type declared here"),
             );
         }
         binding.slot
@@ -265,8 +232,6 @@ impl PatternLinker<'_> {
         ) {
             self.diagnostics.push(
                 Diagnostic::from_span(
-                    self.path,
-                    self.source,
                     name.span,
                     format!(
                         "selector `{}` has type `{}`; expected `plural_count` or `plural_decimal`",
@@ -274,12 +239,7 @@ impl PatternLinker<'_> {
                         Self::type_name(binding.argument_type)
                     ),
                 )
-                .with_related_span(
-                    "<schema>",
-                    self.schema_source,
-                    binding.type_span,
-                    "parameter type declared here",
-                ),
+                .with_related_span(binding.type_span, "parameter type declared here"),
             );
         }
         binding.slot
@@ -295,8 +255,6 @@ impl PatternLinker<'_> {
         ) {
             self.diagnostics.push(
                 Diagnostic::from_span(
-                    self.path,
-                    self.source,
                     name.span,
                     format!(
                         "format operation `{}` has type `{}`; expected `decimal` or `plural_decimal`",
@@ -305,8 +263,6 @@ impl PatternLinker<'_> {
                     ),
                 )
                 .with_related_span(
-                    "<schema>",
-                    self.schema_source,
                     binding.type_span,
                     "parameter type declared here",
                 ),
@@ -329,17 +285,10 @@ impl PatternLinker<'_> {
                     if let Some(first_span) = exact_values.get(&value).copied() {
                         self.diagnostics.push(
                             Diagnostic::from_span(
-                                self.path,
-                                self.source,
                                 branch.case_span,
                                 format!("exact plural case `={value}` is repeated"),
                             )
-                            .with_related_span(
-                                self.path,
-                                self.source,
-                                first_span,
-                                "first exact case with this value",
-                            ),
+                            .with_related_span(first_span, "first exact case with this value"),
                         );
                     } else {
                         exact_values.insert(value, branch.case_span);
@@ -351,28 +300,19 @@ impl PatternLinker<'_> {
                     {
                         self.diagnostics.push(
                             Diagnostic::from_span(
-                                self.path,
-                                self.source,
                                 branch.case_span,
                                 format!(
                                     "plural category `{}` is repeated",
                                     Self::category_name(category)
                                 ),
                             )
-                            .with_related_span(
-                                self.path,
-                                self.source,
-                                *first_span,
-                                "first branch with this category",
-                            ),
+                            .with_related_span(*first_span, "first branch with this category"),
                         );
                     } else {
                         categories.push((category, branch.case_span));
                     }
                     if !supported_categories.contains(&category) {
                         self.diagnostics.push(Diagnostic::from_span(
-                            self.path,
-                            self.source,
                             branch.case_span,
                             format!(
                                 "plural category `{}` is unsupported for this locale",
@@ -386,8 +326,6 @@ impl PatternLinker<'_> {
         for category in supported_categories {
             if !categories.iter().any(|(found, _)| found == category) {
                 self.diagnostics.push(Diagnostic::from_span(
-                    self.path,
-                    self.source,
                     span,
                     format!(
                         "plural expression is missing category `{}`",
@@ -404,17 +342,10 @@ impl PatternLinker<'_> {
             if let Some(first_span) = cases.get(branch.name.text.as_str()).copied() {
                 self.diagnostics.push(
                     Diagnostic::from_span(
-                        self.path,
-                        self.source,
                         branch.name.span,
                         format!("select case `{}` is repeated", branch.name.text),
                     )
-                    .with_related_span(
-                        self.path,
-                        self.source,
-                        first_span,
-                        "first branch with this case",
-                    ),
+                    .with_related_span(first_span, "first branch with this case"),
                 );
             } else {
                 cases.insert(branch.name.text.as_str(), branch.name.span);
@@ -424,8 +355,6 @@ impl PatternLinker<'_> {
             && let Some(branch) = branches.first()
         {
             self.diagnostics.push(Diagnostic::from_span(
-                self.path,
-                self.source,
                 branch.span,
                 "select expression is missing the mandatory `other` case".to_string(),
             ));

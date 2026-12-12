@@ -10,9 +10,8 @@ use u18n_ast::{ArgumentType, LocaleAst, MessageDef, MessageKey, PluralKind, Span
 
 use crate::cldr::RuleSetData;
 
-pub(crate) struct LocaleInput {
-    pub(crate) path: String,
-    pub(crate) source: String,
+pub(crate) struct LocaleInput<'a> {
+    pub(crate) source: &'a str,
     pub(crate) ast: LocaleAst,
 }
 
@@ -57,7 +56,7 @@ pub(super) struct ParameterBinding {
 }
 
 pub(super) struct LocaleWork<'a> {
-    pub(super) input: &'a LocaleInput,
+    pub(super) input: &'a LocaleInput<'a>,
     pub(super) fallback: Option<String>,
     pub(super) fallback_span: Option<Span>,
     pub(super) rules: BTreeMap<PluralKind, RuleSetData>,
