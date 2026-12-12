@@ -15,7 +15,14 @@ use syn::{
 };
 
 #[cfg(test)]
+use std::cell::Cell;
+#[cfg(test)]
 use syn::parse_quote;
+
+#[cfg(test)]
+thread_local! {
+    static NAMED_FIELD_PARSES: Cell<usize> = const { Cell::new(0) };
+}
 
 #[derive(Clone, Copy)]
 enum ArgumentKind {
@@ -44,12 +51,12 @@ struct InvocationMetadata {
     parameters: Vec<ParameterSpec>,
 }
 
-pub(super) struct InvocationFields {
+pub(super) struct InvocationFields<A = TokenStream2> {
     name: Option<LitStr>,
     locale: Option<Expr>,
     formatter: Option<Expr>,
     sink: Option<Expr>,
-    arguments: Option<TokenStream2>,
+    arguments: Option<A>,
 }
 
 struct NamedField {
@@ -106,8 +113,11 @@ impl Parse for InvocationMetadata {
     }
 }
 
-impl Parse for InvocationFields {
-    fn parse(input: ParseStream<'_>) -> Result<Self> {
+impl<A> InvocationFields<A> {
+    fn parse_with(
+        input: ParseStream<'_>,
+        parse_args: impl Fn(TokenStream2) -> Result<A>,
+    ) -> Result<Self> {
         let mut name = None;
         let mut locale = None;
         let mut formatter = None;
@@ -168,9 +178,7 @@ impl Parse for InvocationFields {
                     }
                     let content;
                     braced!(content in input);
-                    let argument_tokens = content.parse::<TokenStream2>()?;
-                    parse_named_fields(argument_tokens.clone())?;
-                    arguments = Some(argument_tokens);
+                    arguments = Some(parse_args(content.parse()?)?);
                 }
                 _ => {
                     return Err(SynError::new(
@@ -195,6 +203,23 @@ impl Parse for InvocationFields {
             formatter,
             sink,
             arguments,
+        })
+    }
+}
+
+impl Parse for InvocationFields<Vec<NamedField>> {
+    fn parse(input: ParseStream<'_>) -> Result<Self> {
+        Self::parse_with(input, parse_named_fields)
+    }
+}
+
+impl Parse for InvocationFields<TokenStream2> {
+    fn parse(input: ParseStream<'_>) -> Result<Self> {
+        // Validate before resolving the t! key, but forward the original tokens
+        // across the macro boundary where the message signature becomes known.
+        Self::parse_with(input, |tokens| {
+            parse_named_fields(tokens.clone())?;
+            Ok(tokens)
         })
     }
 }
@@ -294,6 +319,9 @@ impl Parse for ParameterSpec {
 
 impl Parse for NamedField {
     fn parse(input: ParseStream<'_>) -> Result<Self> {
+        #[cfg(test)]
+        NAMED_FIELD_PARSES.set(NAMED_FIELD_PARSES.get() + 1);
+
         let (name, name_span) = parse_source_identifier(input)?;
         let shorthand = !input.peek(Token![:]);
         let value = if !shorthand {
@@ -420,24 +448,23 @@ impl InvocationExpansion {
             "direct" => {
                 let message_data_group =
                     take_group(&mut tokens, Delimiter::Brace, "message shard")?;
-                let raw_arguments = tokens.collect::<TokenStream2>();
-                let fields = InvocationFields::parse_tokens(raw_arguments)?;
-                if let Some(name) = fields.name() {
+                let fields = parse2::<InvocationFields<Vec<NamedField>>>(tokens.collect())?;
+                if let Some(name) = fields.name {
                     return Err(SynError::new(
                         name.span(),
                         "per-message macros do not accept `name`; remove that field",
                     ));
                 }
-                let locale = fields.locale().cloned().ok_or_else(|| {
+                let locale = fields.locale.ok_or_else(|| {
                     SynError::new(
                         Span::call_site(),
                         "per-message calls require a `locale: expression` field",
                     )
                 })?;
                 let message_data = parse_group_expression(message_data_group, "message shard")?;
-                let arguments = parse_arguments(
-                    fields.arguments().cloned(),
+                let arguments = bind_named_arguments(
                     &metadata.parameters,
+                    fields.arguments.unwrap_or_default(),
                     Span::call_site(),
                 )?;
                 emit_render_expression(
@@ -445,8 +472,8 @@ impl InvocationExpansion {
                     RenderInvocation {
                         locale,
                         message_data,
-                        formatter: fields.formatter().cloned(),
-                        sink: fields.sink().cloned(),
+                        formatter: fields.formatter,
+                        sink: fields.sink,
                         arguments,
                     },
                 )
@@ -737,6 +764,57 @@ fn argument_value(
         ArgumentKind::Date => quote!(#runtime_anchor::ArgumentValue::Date(#binding)),
         ArgumentKind::Time => quote!(#runtime_anchor::ArgumentValue::Time(#binding)),
         ArgumentKind::Instant => quote!(#runtime_anchor::ArgumentValue::Instant(#binding)),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn direct_invocation_parses_each_named_field_once() {
+    NAMED_FIELD_PARSES.set(0);
+    let expansion = InvocationExpansion::expand(quote!(
+        @direct [false, false, false, [runtime], [(first, string), (second, number)]]
+        { message }
+        args: { second: compute(1, 2)?, first, }, locale: locale
+    ));
+
+    assert!(expansion.is_ok());
+    assert_eq!(NAMED_FIELD_PARSES.get(), 2);
+}
+
+#[cfg(test)]
+#[test]
+fn direct_invocation_checks_syntax_in_place_and_binds_after_all_fields() {
+    let error = |fields: TokenStream2| {
+        InvocationExpansion::expand(quote!(
+            @direct [false, false, false, [runtime], [(first, string)]]
+            { message }
+            #fields
+        ))
+        .err()
+        .map(|error| error.to_string())
+    };
+
+    assert_eq!(
+        error(quote!(args: { first: , }, locale: a, locale: b)),
+        Some(String::from("expected an expression"))
+    );
+    assert_eq!(
+        error(quote!(args: { unknown }, locale: a, locale: b)),
+        Some(String::from("duplicate `locale` field"))
+    );
+    assert_eq!(
+        error(quote!(args: { unknown }, locale: a)),
+        Some(String::from("unknown named message argument `unknown`"))
+    );
+    assert_eq!(
+        error(quote!(locale: a, args: {}, args: { first })),
+        Some(String::from("duplicate `args` field"))
+    );
+    for fields in [quote!(locale: a), quote!(locale: a, args: {})] {
+        assert_eq!(
+            error(fields),
+            Some(String::from("missing named message argument `first`"))
+        );
     }
 }
 
