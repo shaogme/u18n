@@ -6,7 +6,7 @@ use std::{
 };
 
 use u18n::RenderError;
-use u18n_showcase::{catalogs, m_app_stitle};
+use u18n_showcase::{catalogs, m_app_stitle, m_cart_stotal, t};
 
 struct CountingAllocator;
 
@@ -75,6 +75,9 @@ fn generated_key_and_dynamic_calls_borrow_without_allocating() {
     let catalog = &catalogs::locale_en::CATALOG;
     let french_locale = &catalogs::locale_fr::LOCALE;
     let french_catalog = &catalogs::locale_fr::CATALOG;
+    let mut output = String::with_capacity(64);
+    let currency = String::from("USD");
+    let amount = String::from("12");
     let tracking = AllocationSession::begin();
     let keyed: Result<Cow<'static, str>, RenderError> = black_box(m_app_stitle! { locale: locale });
     let named: Result<Cow<'static, str>, RenderError> =
@@ -85,9 +88,19 @@ fn generated_key_and_dynamic_calls_borrow_without_allocating() {
         black_box(catalogs::__MESSAGE_DATA_1.render_static(locale));
     let dynamic = black_box(catalog.render(1, &[]));
     let dynamic_fallback = black_box(french_catalog.render(1, &[]));
+    let keyed_sink = black_box(m_cart_stotal! {
+        locale: locale, sink: &mut output, args: { currency: currency.as_str(), amount: amount }
+    });
+    let dispatched_sink = black_box(t! {
+        name: "cart.total", locale: locale, sink: &mut output,
+        args: { amount: 42, currency: currency.as_str() }
+    });
     let allocation_count = tracking.finish();
 
     assert_eq!(allocation_count, 0);
+    assert_eq!(keyed_sink, Ok(()));
+    assert_eq!(dispatched_sink, Ok(()));
+    assert_eq!(output, "Total: 12 USDTotal: 42 USD");
     assert_eq!(keyed, Ok(Cow::Borrowed("Tiny Cart")));
     assert_eq!(named, Ok(Cow::Borrowed("Tiny Cart")));
     assert_eq!(keyed_fallback, Ok(Cow::Borrowed("Tiny Cart")));

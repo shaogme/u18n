@@ -35,3 +35,75 @@ fn default_output_mode_supports_keyed_sink_calls() {
     assert_eq!(greeting, Ok(()));
     assert_eq!(output, "prefix: Hello, Ada!");
 }
+
+#[test]
+fn reborrows_existing_string_sinks_and_keeps_temporary_arguments_alive() {
+    fn append(out: &mut String) -> Result<(), RenderError> {
+        let english = &catalogs::locale_en::LOCALE;
+        m_app_stitle! { locale: english, sink: out }?;
+        t! {
+            name: "app.greeting", locale: english, sink: out,
+            args: { name: String::from("Ada").as_str() }
+        }?;
+        out.push('!');
+        Ok(())
+    }
+
+    let mut output = String::new();
+    assert_eq!(append(&mut output), Ok(()));
+    assert_eq!(output, "Result-based renderingHello, Ada!!");
+    let english = &catalogs::locale_en::LOCALE;
+    let direct: Result<String, RenderError> =
+        m_app_sgreeting! { locale: english, args: { name: String::from("Ada").as_str() } };
+    let dispatched: Result<String, RenderError> =
+        t! { name: "app.greeting", locale: english, args: { name: String::from("Ada").as_str() } };
+    assert_eq!(direct.as_deref(), Ok("Hello, Ada!"));
+    assert_eq!(dispatched, direct);
+}
+
+#[test]
+fn generated_bindings_do_not_capture_call_site_constants() {
+    use core::char::{
+        REPLACEMENT_CHARACTER as __u18n_arguments, REPLACEMENT_CHARACTER as __u18n_locale,
+        REPLACEMENT_CHARACTER as __u18n_message_data, REPLACEMENT_CHARACTER as __u18n_sink,
+        REPLACEMENT_CHARACTER as __u18n_value_0,
+    };
+
+    let english = &catalogs::locale_en::LOCALE;
+    let mut output = String::new();
+    assert_eq!(
+        m_app_stitle! { locale: english },
+        Ok("Result-based rendering")
+    );
+    assert_eq!(
+        t! { name: "app.greeting", locale: english, sink: &mut output, args: { name: "Ada" } },
+        Ok(())
+    );
+    assert_eq!(output, "Hello, Ada!");
+    assert_eq!(
+        [
+            __u18n_arguments,
+            __u18n_locale,
+            __u18n_message_data,
+            __u18n_sink,
+            __u18n_value_0
+        ],
+        ['\u{fffd}'; 5]
+    );
+}
+
+#[test]
+fn generated_bindings_do_not_capture_call_site_locals() {
+    let __u18n_locale = &catalogs::locale_en::LOCALE;
+    let __u18n_arguments = String::from("Ada");
+    let __u18n_value_0 = __u18n_arguments.as_str();
+    let mut __u18n_sink = String::new();
+    assert_eq!(
+        m_app_sgreeting! {
+            locale: __u18n_locale, sink: &mut __u18n_sink, args: { name: __u18n_value_0 }
+        },
+        Ok(())
+    );
+    assert_eq!(__u18n_sink, "Hello, Ada!");
+    assert_eq!(__u18n_value_0, "Ada");
+}
