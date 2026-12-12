@@ -1,0 +1,71 @@
+error[E0308]: mismatched types
+  --> tests/ui/message_macro_invalid_types.rs:10:76
+   |
+10 |     let _ = m_cart_sitems! { locale: locale, args: { gender, owner, count: 42_u8 } };
+   |             ---------------------------------------------------------------^^^^^----
+   |             |                                                              |
+   |             |                                                              expected `PluralCount`, found `u8`
+   |             arguments to this enum variant are incorrect
+   |
+note: tuple variant defined here
+  --> $WORKSPACE/crates/u18n/src/catalog.rs
+   |
+   |     PluralCount(PluralCount),
+   |     ^^^^^^^^^^^
+   = note: this error originates in the macro `$crate::__u18n_runtime::__invoke_message` which comes from the expansion of the macro `m_cart_sitems` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0308]: mismatched types
+  --> tests/ui/message_macro_invalid_types.rs:11:69
+   |
+11 |     let _ = t! { name: "cart.items", locale: locale, args: { owner, count, gender } };
+   |             --------------------------------------------------------^^^^^------------
+   |             |                                                       |
+   |             |                                                       expected `PluralCount`, found `u8`
+   |             arguments to this enum variant are incorrect
+   |
+note: tuple variant defined here
+  --> $WORKSPACE/crates/u18n/src/catalog.rs
+   |
+   |     PluralCount(PluralCount),
+   |     ^^^^^^^^^^^
+   = note: this error originates in the macro `$crate::__u18n_runtime::__invoke_message` which comes from the expansion of the macro `t` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<{integer}>` doesn't implement `std::fmt::Display`
+  --> tests/ui/message_macro_invalid_types.rs:12:76
+   |
+12 |     let _ = m_report_svalues! { locale: locale, args: { second: 23, first: vec![1, 2] } };
+   |                                                                            ^^^^^^^^^^ the trait `std::fmt::Display` is not implemented for `Vec<{integer}>`
+   |
+   = note: required for the cast from `&Vec<{integer}>` to `&dyn std::fmt::Display`
+   = note: this error originates in the macro `$crate::__u18n_runtime::__invoke_message` which comes from the expansion of the macro `m_report_svalues` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<{integer}>` doesn't implement `std::fmt::Display`
+  --> tests/ui/message_macro_invalid_types.rs:13:65
+   |
+13 |     let _ = t! { name: "report.values", locale: locale, args: { second, first: 23 } };
+   |                                                                 ^^^^^^ the trait `std::fmt::Display` is not implemented for `Vec<{integer}>`
+   |
+   = note: required for the cast from `&Vec<{integer}>` to `&dyn std::fmt::Display`
+   = note: this error originates in the macro `$crate::__u18n_runtime::__invoke_message` which comes from the expansion of the macro `t` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0308]: mismatched types
+  --> tests/ui/message_macro_invalid_types.rs:16:32
+   |
+14 |        let _ = t! {
+   |  ______________-
+15 | |          name: "cart.items", locale: locale,
+16 | |          args: { gender, count: {
+   | | ________________________________^
+17 | ||             let invalid = 42_u8;
+18 | ||             invalid
+19 | ||         }, owner }
+   | ||_________^ expected `PluralCount`, found `u8`
+20 | |      };
+   | |______- arguments to this enum variant are incorrect
+   |
+note: tuple variant defined here
+  --> $WORKSPACE/crates/u18n/src/catalog.rs
+   |
+   |     PluralCount(PluralCount),
+   |     ^^^^^^^^^^^
+   = note: this error originates in the macro `$crate::__u18n_runtime::__invoke_message` which comes from the expansion of the macro `t` (in Nightly builds, run with -Z macro-backtrace for more info)

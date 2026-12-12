@@ -736,7 +736,9 @@ fn emit_render_expression(
     let formatter_value = formatter.map(|field| {
         let expression = field.value;
         let index = Index::from(values.len());
-        values.push(quote!(#expression));
+        // A shared-reference coercion also reborrows the tail of a block
+        // expression, where &*(...) alone would still move a mutable reference.
+        values.push(quote!(::core::convert::identity::<&_>(#expression)));
         quote!(#inputs.#index,)
     });
     let sink_value = sink.map(|expression| {
@@ -746,24 +748,30 @@ fn emit_render_expression(
         quote!(, #inputs.#index)
     });
     let first_argument = values.len();
-    let mut arguments_in_schema_order = Vec::with_capacity(arguments.schema_slots.len());
-    for (schema_index, evaluation_index) in arguments.schema_slots.iter().enumerate() {
-        let parameter = metadata.parameters.get(schema_index).ok_or_else(|| {
-            SynError::new(Span::call_site(), "invalid message signature metadata")
-        })?;
-        let index = Index::from(first_argument + evaluation_index);
-        arguments_in_schema_order.push(argument_value(
-            parameter.kind,
-            quote!(#inputs.#index),
-            &metadata.runtime_anchor,
-        ));
-    }
     values.extend(
         arguments
             .evaluation_order
             .iter()
             .map(|value| quote!(#value)),
     );
+
+    let mut arguments_in_schema_order = Vec::with_capacity(arguments.schema_slots.len());
+    for (schema_index, evaluation_index) in arguments.schema_slots.iter().enumerate() {
+        let parameter = metadata.parameters.get(schema_index).ok_or_else(|| {
+            SynError::new(Span::call_site(), "invalid message signature metadata")
+        })?;
+        let position = first_argument + evaluation_index;
+        let expression = values
+            .get(position)
+            .ok_or_else(|| SynError::new(Span::call_site(), "invalid message argument index"))?;
+        arguments_in_schema_order.push(argument_value(
+            parameter.kind,
+            &inputs,
+            position,
+            expression,
+            &metadata.runtime_anchor,
+        ));
+    }
 
     let method = match (formatter_value.is_some(), sink_value.is_some()) {
         (true, true) => quote!(render_with_to),
@@ -792,12 +800,26 @@ fn emit_render_expression(
 
 fn argument_value(
     kind: ArgumentKind,
-    binding: TokenStream2,
+    inputs: &Ident,
+    position: usize,
+    expression: &TokenStream2,
     runtime_anchor: &Path,
 ) -> TokenStream2 {
+    // Stable Rust cannot join spans. Give the projection the source expression's
+    // endpoints while retaining the mixed-site binding's resolution context.
+    let mut tokens = expression.clone().into_iter();
+    let start = tokens.next().map_or_else(Span::call_site, |t| t.span());
+    let end = tokens.last().map_or(start, |t| t.span());
+    let mut base = inputs.clone();
+    base.set_span(inputs.span().located_at(start));
+    let mut index = Index::from(position);
+    index.span = inputs.span().located_at(end);
+    let binding = quote_spanned!(start=> #base.#index);
     match kind {
         ArgumentKind::String => quote!(#runtime_anchor::ArgumentValue::String(#binding)),
-        ArgumentKind::Number => quote!(#runtime_anchor::ArgumentValue::Number(&#binding)),
+        ArgumentKind::Number => {
+            quote_spanned!(start=> #runtime_anchor::ArgumentValue::Number(&#binding))
+        }
         ArgumentKind::PluralCount => {
             quote!(#runtime_anchor::ArgumentValue::PluralCount(#binding))
         }

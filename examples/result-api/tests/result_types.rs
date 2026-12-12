@@ -1,4 +1,4 @@
-use u18n::{RenderError, RenderedMessage};
+use u18n::{__dispatch_translation, Locale, RenderError, RenderedMessage};
 use u18n_result_api_example::{catalogs, m_app_sgreeting, m_app_stitle, t};
 
 #[test]
@@ -106,4 +106,22 @@ fn generated_bindings_do_not_capture_call_site_locals() {
     );
     assert_eq!(__u18n_sink, "Hello, Ada!");
     assert_eq!(__u18n_value_0, "Ada");
+}
+
+#[test]
+fn fixed_fallback_preserves_static_and_owned_output_types() {
+    let english = &catalogs::locale_en::LOCALE;
+    let invalid = Locale::new_trusted(english.index(), "wrong-tag");
+    // Supply the optional fallback to the dispatcher without changing this
+    // fixture's default, Result-returning t! macro.
+    let title: &'static str = __dispatch_translation! {
+        false, [u18n_result_api_example], "Unavailable";
+        name: "app.title", locale: &invalid
+    };
+    let greeting: String = __dispatch_translation! {
+        false, [u18n_result_api_example], "Unavailable";
+        name: "app.greeting", locale: &invalid, args: { name: "Ada" }
+    };
+    assert_eq!(title, "Unavailable");
+    assert_eq!(greeting, "Unavailable");
 }
