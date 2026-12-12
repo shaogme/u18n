@@ -163,11 +163,17 @@ impl<'ast> LowerBuilder<'ast> {
         for part in &pattern.parts {
             match part {
                 LinkedPatternPart::Text { value, span } => {
-                    let _source_span = span;
-                    if let Some((offset, length)) = pool.reference(value) {
-                        self.instructions
-                            .push(InstructionData::Text { offset, length });
+                    if value.is_empty() {
+                        continue;
                     }
+                    let (offset, length) = pool.reference(value).ok_or_else(|| {
+                        format!(
+                            "internal error lowering text at file {}, bytes {}..{}: nonempty literal is absent from the string pool",
+                            span.file_id.0, span.start, span.end
+                        )
+                    })?;
+                    self.instructions
+                        .push(InstructionData::Text { offset, length });
                 }
                 LinkedPatternPart::LineBreak { span } => {
                     let _source_span = span;
@@ -333,5 +339,79 @@ impl<'ast> LowerBuilder<'ast> {
             PluralCategory::Many => 4,
             PluralCategory::Other => 5,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use u18n_ast::{FileId, Span};
+
+    use crate::semantic::{LinkedPattern, LinkedPatternPart, LinkedSelectBranch};
+
+    use super::{LowerBuilder, StringPool};
+
+    fn text(value: &str) -> LinkedPattern {
+        let span = Span {
+            file_id: FileId(7),
+            start: 20,
+            end: 20 + u32::try_from(value.len()).expect("short test literal"),
+        };
+        LinkedPattern {
+            parts: vec![LinkedPatternPart::Text {
+                value: value.to_string(),
+                span,
+            }],
+            span,
+        }
+    }
+
+    #[test]
+    fn empty_text_never_emits_an_instruction() {
+        let empty = text("");
+        for fragments in [BTreeSet::new(), BTreeSet::from([String::new()])] {
+            let pool = StringPool::build(fragments, 0).expect("test pool");
+            let mut builder = LowerBuilder::new(BTreeMap::new());
+            builder.compile_pattern(&empty, &pool).expect("empty text");
+            assert_eq!(builder.instruction_count(), 0);
+        }
+    }
+
+    #[test]
+    fn missing_nonempty_text_reports_its_span_even_in_deferred_branches() {
+        let pool = StringPool::build(BTreeSet::from(["other".to_string()]), 0).expect("test pool");
+        let literal = text("雪");
+        let mut builder = LowerBuilder::new(BTreeMap::new());
+        let error = builder
+            .compile_pattern(&literal, &pool)
+            .expect_err("missing text cannot be silently dropped");
+        assert!(error.contains("lowering"));
+        assert!(error.contains("string pool"));
+        assert!(error.contains("file 7, bytes 20..23"));
+        assert_eq!(builder.instruction_count(), 0);
+
+        let span = Span {
+            file_id: FileId(7),
+            start: 0,
+            end: 25,
+        };
+        let select = LinkedPattern {
+            parts: vec![LinkedPatternPart::Select {
+                slot: 0,
+                branches: vec![LinkedSelectBranch {
+                    value: "other".to_string(),
+                    pattern: literal,
+                    span,
+                }],
+                span,
+            }],
+            span,
+        };
+        let mut builder = LowerBuilder::new(BTreeMap::new());
+        builder
+            .compile_pattern(&select, &pool)
+            .expect("selector queued");
+        assert_eq!(builder.drain_selector_tasks(&pool), Err(error));
     }
 }
