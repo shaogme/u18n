@@ -41,6 +41,7 @@ impl FallbackLinker {
             .iter()
             .map(|locale| LinkedLocale {
                 locale_tag: locale.input.ast.locale.source_tag.clone(),
+                locale_tag_span: locale.input.ast.locale.span,
                 fallback: locale.fallback.clone(),
                 messages: Vec::new(),
             })

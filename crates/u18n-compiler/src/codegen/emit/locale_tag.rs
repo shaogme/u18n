@@ -35,8 +35,8 @@ struct PreparedLocaleTagFallback {
     default_variant: String,
 }
 
-struct PreparedLocaleTags {
-    variants: Vec<String>,
+struct PreparedLocaleTags<'a> {
+    variants: &'a [String],
     locale_index: Vec<LocaleIndexRecord>,
     fallback: Option<PreparedLocaleTagFallback>,
 }
@@ -93,25 +93,26 @@ impl LocaleTagEmitter {
     pub(super) fn emit(
         output: &mut String,
         locales: &[LoweredLocale],
+        variants: &[String],
         main_parents: &BTreeMap<String, String>,
         locale_tag_fallback: bool,
     ) -> Result<(), String> {
-        let prepared = Self::prepare(locales, main_parents, locale_tag_fallback)?;
+        let prepared = Self::prepare(locales, variants, main_parents, locale_tag_fallback)?;
         Self::emit_prepared(output, locales, &prepared, locale_tag_fallback)
             .map_err(|_| "could not format generated locale tag source".to_string())
     }
 
-    fn prepare(
+    fn prepare<'a>(
         locales: &[LoweredLocale],
+        variants: &'a [String],
         main_parents: &BTreeMap<String, String>,
         locale_tag_fallback: bool,
-    ) -> Result<PreparedLocaleTags, String> {
-        let variants = Self::locale_variants(locales)?;
-        let locale_index = Self::locale_index(locales, &variants)?;
+    ) -> Result<PreparedLocaleTags<'a>, String> {
+        let locale_index = Self::locale_index(locales, variants)?;
         let fallback = if locale_tag_fallback {
             Self::validate_main_parent_data(main_parents)?;
             let (parent_variants, parent_index) = Self::parent_index(main_parents)?;
-            let default_variant = Self::default_variant(locales, &variants)
+            let default_variant = Self::default_variant(locales, variants)
                 .ok_or_else(|| "generated locale set is empty".to_string())?
                 .to_string();
             Some(PreparedLocaleTagFallback {
@@ -132,7 +133,7 @@ impl LocaleTagEmitter {
     fn emit_prepared(
         output: &mut String,
         locales: &[LoweredLocale],
-        prepared: &PreparedLocaleTags,
+        prepared: &PreparedLocaleTags<'_>,
         locale_tag_fallback: bool,
     ) -> Result<(), FmtError> {
         writeln!(output)?;
@@ -142,7 +143,7 @@ impl LocaleTagEmitter {
             "/// A locale included in the generated catalog set."
         )?;
         writeln!(output, "pub enum LocaleTag {{")?;
-        for variant in &prepared.variants {
+        for variant in prepared.variants {
             writeln!(output, "    /// The `{}` locale.", variant)?;
             writeln!(output, "    {variant},")?;
         }
@@ -178,7 +179,7 @@ impl LocaleTagEmitter {
         Self::emit_locale_tag_methods(
             output,
             locales,
-            &prepared.variants,
+            prepared.variants,
             locale_tag_fallback,
             prepared
                 .fallback
@@ -243,45 +244,6 @@ impl LocaleTagEmitter {
         writeln!(output, "    }}")?;
         writeln!(output, "}}")?;
         Ok(())
-    }
-
-    fn locale_variants(locales: &[LoweredLocale]) -> Result<Vec<String>, String> {
-        let mut seen = BTreeMap::new();
-        let mut variants = Vec::with_capacity(locales.len());
-        for locale in locales {
-            let variant = Self::variant_name(&locale.locale_tag)?;
-            if let Some(original) = seen.insert(variant.clone(), locale.locale_tag.clone()) {
-                return Err(format!(
-                    "generated LocaleTag variant `{variant}` collides for `{original}` and `{}`",
-                    locale.locale_tag
-                ));
-            }
-            variants.push(variant);
-        }
-        Ok(variants)
-    }
-
-    fn variant_name(tag: &str) -> Result<String, String> {
-        let mut variant = String::new();
-        for subtag in tag.split('-') {
-            if subtag.is_empty()
-                || subtag.len() > 8
-                || !subtag.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            {
-                return Err(format!(
-                    "cannot name a generated variant for locale tag `{tag}`"
-                ));
-            }
-            for (position, byte) in subtag.bytes().enumerate() {
-                let normalized = if position == 0 {
-                    byte.to_ascii_uppercase()
-                } else {
-                    byte.to_ascii_lowercase()
-                };
-                variant.push(char::from(normalized));
-            }
-        }
-        Ok(variant)
     }
 
     fn locale_index(
@@ -699,38 +661,10 @@ mod tests {
     }
 
     #[test]
-    fn variant_names_concatenate_normalized_subtags() {
-        assert_eq!(LocaleTagEmitter::variant_name("en"), Ok("En".to_string()));
-        assert_eq!(
-            LocaleTagEmitter::variant_name("es-419"),
-            Ok("Es419".to_string())
-        );
-        assert_eq!(
-            LocaleTagEmitter::variant_name("en-x-private"),
-            Ok("EnXPrivate".to_string())
-        );
-        assert_eq!(
-            LocaleTagEmitter::variant_name("zh-Hant-HK"),
-            Ok("ZhHantHk".to_string())
-        );
-    }
-
-    #[test]
-    fn locale_variant_collisions_fail_with_the_source_tags() {
-        let locales = [lowered_locale("en-1-2"), lowered_locale("en-12")];
-        let error = LocaleTagEmitter::locale_variants(&locales)
-            .expect_err("ambiguous variant names must be rejected");
-
-        assert_eq!(
-            error,
-            "generated LocaleTag variant `En12` collides for `en-1-2` and `en-12`"
-        );
-    }
-
-    #[test]
     fn disabled_fallback_does_not_prepare_parent_index_data() {
         let locales = [lowered_locale("en")];
-        let prepared = LocaleTagEmitter::prepare(&locales, &BTreeMap::new(), false)
+        let variants = ["En".to_string()];
+        let prepared = LocaleTagEmitter::prepare(&locales, &variants, &BTreeMap::new(), false)
             .expect("disabled fallback must not validate or construct parent data");
 
         assert!(prepared.fallback.is_none());

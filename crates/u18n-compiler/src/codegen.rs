@@ -11,6 +11,7 @@ use u18n_ast::{
 
 use crate::{
     cldr::{ConjunctionData, OperandData, PredicateData, RangeData, RuleData, RuleSetData},
+    diagnostic::Diagnostic,
     semantic::{LinkedCatalog, LinkedLocale, LinkedMessage, LinkedPattern, LinkedPatternPart},
 };
 
@@ -46,6 +47,7 @@ pub(super) struct GenerationConfig<'a> {
 
 pub(super) struct CodegenInput<'a> {
     pub(super) catalog: &'a LinkedCatalog,
+    pub(super) locale_variants: &'a [String],
     pub(super) fingerprint: &'a str,
     pub(super) registry_digest: &'a str,
     pub(super) cardinal_digest: &'a str,
@@ -69,9 +71,74 @@ struct InternedPrograms<'a> {
 }
 
 impl CodeGenerator {
+    pub(super) fn locale_variants(
+        locales: &[LinkedLocale],
+    ) -> Result<Vec<String>, Vec<Diagnostic>> {
+        // Keep the first tag in canonical catalog order as the reference for every collision.
+        let mut seen: BTreeMap<String, &LinkedLocale> = BTreeMap::new();
+        let mut variants = Vec::with_capacity(locales.len());
+        let mut diagnostics = Vec::new();
+        for locale in locales {
+            let variant = match Self::variant_name(&locale.locale_tag) {
+                Ok(name) => name,
+                Err(message) => {
+                    diagnostics.push(Diagnostic::from_span(locale.locale_tag_span, message));
+                    continue;
+                }
+            };
+            if let Some(original) = seen.get(&variant) {
+                diagnostics.push(
+                    Diagnostic::from_span(
+                        locale.locale_tag_span,
+                        format!(
+                            "generated LocaleTag variant `{variant}` collides for `{}` and `{}`",
+                            original.locale_tag, locale.locale_tag
+                        ),
+                    )
+                    .with_related_span(
+                        original.locale_tag_span,
+                        "first locale generating this variant",
+                    ),
+                );
+            } else {
+                seen.insert(variant.clone(), locale);
+            }
+            variants.push(variant);
+        }
+        if diagnostics.is_empty() {
+            Ok(variants)
+        } else {
+            Err(diagnostics)
+        }
+    }
+
+    fn variant_name(tag: &str) -> Result<String, String> {
+        let mut variant = String::new();
+        for subtag in tag.split('-') {
+            if subtag.is_empty()
+                || subtag.len() > 8
+                || !subtag.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            {
+                return Err(format!(
+                    "cannot name a generated variant for locale tag `{tag}`"
+                ));
+            }
+            for (position, byte) in subtag.bytes().enumerate() {
+                let normalized = if position == 0 {
+                    byte.to_ascii_uppercase()
+                } else {
+                    byte.to_ascii_lowercase()
+                };
+                variant.push(char::from(normalized));
+            }
+        }
+        Ok(variant)
+    }
+
     pub(super) fn generate(input: CodegenInput<'_>) -> Result<GeneratedSource, String> {
         let CodegenInput {
             catalog,
+            locale_variants,
             fingerprint,
             registry_digest,
             cardinal_digest,
@@ -125,6 +192,7 @@ impl CodeGenerator {
             .transpose()?;
         let output = SourceEmitter::emit(EmissionInput {
             catalog,
+            locale_variants,
             fingerprint,
             registry_digest,
             cardinal_digest,
@@ -735,5 +803,27 @@ impl CodeGenerator {
             .map(|segment| segment.text.as_str())
             .collect::<Vec<_>>()
             .join(".")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CodeGenerator;
+
+    #[test]
+    fn variant_names_concatenate_normalized_subtags() {
+        assert_eq!(CodeGenerator::variant_name("en"), Ok("En".to_string()));
+        assert_eq!(
+            CodeGenerator::variant_name("es-419"),
+            Ok("Es419".to_string())
+        );
+        assert_eq!(
+            CodeGenerator::variant_name("en-x-private"),
+            Ok("EnXPrivate".to_string())
+        );
+        assert_eq!(
+            CodeGenerator::variant_name("zh-Hant-HK"),
+            Ok("ZhHantHk".to_string())
+        );
     }
 }

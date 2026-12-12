@@ -518,6 +518,7 @@ fn rejects_long_source_tags_with_duplicate_normalized_tags() {
             .to_string()
             .contains("duplicates a normalized locale tag")
     );
+    assert!(!error.to_string().contains("generated LocaleTag variant"));
 }
 
 #[test]
@@ -1077,4 +1078,119 @@ fn unoptimized_dynamic_and_keyed_pools_retain_nested_unicode_text() {
             )));
         }
     }
+}
+
+#[test]
+fn locale_variant_collisions_point_to_both_tags_in_stable_order_only_for_compile() {
+    let input = |reverse| {
+        let mut locales = vec![
+            SourceFile::new(
+                "catalogs/joined.u18n",
+                "\nlocale en-x-12;\nmessage app.title = \"Joined\";",
+            ),
+            SourceFile::new(
+                "catalogs/split.u18n",
+                "locale en-x-1-2;\nmessage app.title = \"Split\";",
+            ),
+        ];
+        if reverse {
+            locales.reverse();
+        }
+        CompilationInput::new(SourceFile::new("schema", SCHEMA_SOURCE), locales)
+    };
+    let compiler = Compiler::new(CompilerOptions::default());
+    let error = compiler
+        .compile(input(false))
+        .err()
+        .expect("same Rust variant")
+        .to_string();
+    let reversed = Compiler::new(CompilerOptions::default().with_locale_tag_fallback(true))
+        .compile(input(true))
+        .err()
+        .expect("same Rust variant")
+        .to_string();
+    assert_eq!(error, reversed);
+    assert_eq!(
+        error,
+        concat!(
+            "catalogs/joined.u18n:2:8: generated LocaleTag variant `EnX12` collides for `en-x-1-2` and `en-x-12`\n",
+            "  locale en-x-12;\n",
+            "         ^^^^^^^\n",
+            "related: catalogs/split.u18n:1:8: first locale generating this variant\n",
+            "  locale en-x-1-2;\n",
+            "         ^^^^^^^^"
+        )
+    );
+    let options_error = Compiler::new(CompilerOptions::default().with_atomic_locale(true))
+        .compile(input(true))
+        .err()
+        .expect("missing final fallback")
+        .to_string();
+    assert!(options_error.contains("requires a final fallback locale"));
+    assert!(!options_error.contains("generated LocaleTag"));
+    let coverage = compiler
+        .coverage(input(false))
+        .expect("coverage does not emit Rust");
+    assert!(coverage.contains(r#""locale": "en-x-1-2""#));
+    assert!(coverage.contains(r#""locale": "en-x-12""#));
+    let extraction = compiler
+        .extract(input(true), "en-x-12")
+        .expect("distinct catalog");
+    assert!(extraction.contains("Joined"));
+    assert!(!extraction.contains("Split"));
+}
+
+#[test]
+fn later_variant_collisions_all_reference_the_first_tag_in_catalog_order() {
+    let locales = ["en-x-123", "en-x-1-23", "en-x-1-2-3"]
+        .into_iter()
+        .map(|tag| {
+            SourceFile::new(
+                format!("{tag}.u18n"),
+                format!("locale {tag}; message app.title = \"Title\";"),
+            )
+        })
+        .collect();
+    let error = Compiler::new(CompilerOptions::default())
+        .compile(CompilationInput::new(
+            SourceFile::new("schema", SCHEMA_SOURCE),
+            locales,
+        ))
+        .err()
+        .expect("three spellings of the same variant")
+        .to_string();
+
+    assert_eq!(
+        error
+            .matches("generated LocaleTag variant `EnX123`")
+            .count(),
+        2
+    );
+    assert_eq!(error.matches("related: en-x-1-2-3.u18n:1:8:").count(), 2);
+    assert!(error.starts_with("en-x-1-23.u18n:1:8:"));
+    assert!(error.contains("\nen-x-123.u18n:1:8:"));
+}
+
+#[test]
+fn distinct_private_use_variants_keep_their_generated_names() {
+    let input = CompilationInput::new(
+        SourceFile::new("schema", SCHEMA_SOURCE),
+        vec![
+            SourceFile::new("joined", "locale en-x-12; message app.title = \"Joined\";"),
+            SourceFile::new("split", "locale en-x-1-3; message app.title = \"Split\";"),
+        ],
+    );
+    let generated = Compiler::new(CompilerOptions::default())
+        .compile(input)
+        .expect("distinct Rust variants");
+    assert!(
+        generated
+            .source()
+            .contains(r#"LocaleIndexEntry { tag: "en-x-12", locale: LocaleTag::EnX12 }"#)
+    );
+    assert!(
+        generated
+            .source()
+            .contains(r#"LocaleIndexEntry { tag: "en-x-1-3", locale: LocaleTag::EnX13 }"#)
+    );
 }
