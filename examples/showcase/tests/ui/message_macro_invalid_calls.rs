@@ -27,4 +27,13 @@ fn main() {
     t! { name: "cart.items", locale: catalog };
     t!("cart.items", locale = catalog, { count, owner, gender });
     m_cart_sitems! { locale = catalog, count, owner, gender };
+
+    m_cart_sitems! { locale: catalog, args: {} };
+    t! { name: "cart.items", locale: catalog, args: {} };
+    t! { args: { owner, count }, name: "cart.items", locale: catalog };
+    t! { formatter: &formatter, locale: catalog, name: "cart.items", args: { count, owner, gender } };
+    m_cart_sitems! { locale: catalog, args: { count, _, gender } };
+    t! { name: "cart.items", locale: catalog, args: { count, _, gender } };
+    t! { name: "cart.items", locale: catalog, args: { count, extra, gender } };
+    t! { name: "cart.items", locale: catalog, args: { count, owner, count } };
 }

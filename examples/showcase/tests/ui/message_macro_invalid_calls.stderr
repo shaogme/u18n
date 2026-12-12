@@ -1,10 +1,8 @@
 error: missing named message argument `gender`
-  --> tests/ui/message_macro_invalid_calls.rs:14:5
+  --> tests/ui/message_macro_invalid_calls.rs:14:45
    |
 14 |     m_cart_sitems! { locale: catalog, args: { count, owner } };
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = note: this error originates in the macro `$crate::__u18n_runtime::__invoke_message` which comes from the expansion of the macro `m_cart_sitems` (in Nightly builds, run with -Z macro-backtrace for more info)
+   |                                             ^^^^^^^^^^^^^^^^
 
 error: missing named message arguments `count`, `owner`, `gender`
   --> tests/ui/message_macro_invalid_calls.rs:15:5
@@ -47,12 +45,10 @@ error: message requires a `formatter: expression` field when no sink is specifie
    = note: this error originates in the macro `$crate::__u18n_runtime::__invoke_message` which comes from the expansion of the macro `m_cart_styped_utotal` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error: message does not accept a formatter
-  --> tests/ui/message_macro_invalid_calls.rs:21:5
+  --> tests/ui/message_macro_invalid_calls.rs:21:39
    |
 21 |     m_cart_sitems! { locale: catalog, formatter: &formatter, args: { count, owner, gender } };
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = note: this error originates in the macro `$crate::__u18n_runtime::__invoke_message` which comes from the expansion of the macro `m_cart_sitems` (in Nightly builds, run with -Z macro-backtrace for more info)
+   |                                       ^^^^^^^^^
 
 error: duplicate `locale` field
   --> tests/ui/message_macro_invalid_calls.rs:22:58
@@ -99,6 +95,54 @@ error: legacy `locale = ...` syntax is no longer supported; use `locale: ...`
    |
 29 |     m_cart_sitems! { locale = catalog, count, owner, gender };
    |                      ^^^^^^
+
+error: missing named message arguments `count`, `owner`, `gender`
+  --> tests/ui/message_macro_invalid_calls.rs:31:45
+   |
+31 |     m_cart_sitems! { locale: catalog, args: {} };
+   |                                             ^^
+
+error: missing named message arguments `count`, `owner`, `gender`
+  --> tests/ui/message_macro_invalid_calls.rs:32:53
+   |
+32 |     t! { name: "cart.items", locale: catalog, args: {} };
+   |                                                     ^^
+
+error: missing named message argument `gender`
+  --> tests/ui/message_macro_invalid_calls.rs:33:16
+   |
+33 |     t! { args: { owner, count }, name: "cart.items", locale: catalog };
+   |                ^^^^^^^^^^^^^^^^
+
+error: message does not accept a formatter
+  --> tests/ui/message_macro_invalid_calls.rs:34:10
+   |
+34 |     t! { formatter: &formatter, locale: catalog, name: "cart.items", args: { count, owner, gender } };
+   |          ^^^^^^^^^
+
+error: named shorthand `_` cannot be used as a value; use an explicit expression
+  --> tests/ui/message_macro_invalid_calls.rs:35:54
+   |
+35 |     m_cart_sitems! { locale: catalog, args: { count, _, gender } };
+   |                                                      ^
+
+error: named shorthand `_` cannot be used as a value; use an explicit expression
+  --> tests/ui/message_macro_invalid_calls.rs:36:62
+   |
+36 |     t! { name: "cart.items", locale: catalog, args: { count, _, gender } };
+   |                                                              ^
+
+error: unknown named message argument `extra`
+  --> tests/ui/message_macro_invalid_calls.rs:37:62
+   |
+37 |     t! { name: "cart.items", locale: catalog, args: { count, extra, gender } };
+   |                                                              ^^^^^
+
+error: duplicate named message argument `count`
+  --> tests/ui/message_macro_invalid_calls.rs:38:69
+   |
+38 |     t! { name: "cart.items", locale: catalog, args: { count, owner, count } };
+   |                                                                     ^^^^^
 
 error[E0433]: cannot find `m_cart_snot_udeclared` in `$crate`
   --> tests/ui/message_macro_invalid_calls.rs:26:16

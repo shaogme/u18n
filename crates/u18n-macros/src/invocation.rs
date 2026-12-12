@@ -4,7 +4,7 @@ use std::{
 };
 
 use proc_macro2::{Delimiter, Group, Span, TokenStream as TokenStream2, TokenTree};
-use quote::{format_ident, quote};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::{
     Error as SynError, Expr, Ident, Index, LitBool, LitStr, Path, Result, Token, braced, bracketed,
     ext::IdentExt,
@@ -51,12 +51,17 @@ struct InvocationMetadata {
     parameters: Vec<ParameterSpec>,
 }
 
+struct Located<T> {
+    span: Span,
+    value: T,
+}
+
 pub(super) struct InvocationFields<A = TokenStream2> {
     name: Option<LitStr>,
     locale: Option<Expr>,
-    formatter: Option<Expr>,
+    formatter: Option<Located<Expr>>,
     sink: Option<Expr>,
-    arguments: Option<A>,
+    arguments: Option<Located<A>>,
 }
 
 struct NamedField {
@@ -74,7 +79,7 @@ struct BoundArguments {
 struct RenderInvocation {
     locale: Expr,
     message_data: Expr,
-    formatter: Option<Expr>,
+    formatter: Option<Located<Expr>>,
     sink: Option<Expr>,
     arguments: BoundArguments,
 }
@@ -110,6 +115,34 @@ impl Parse for InvocationMetadata {
             runtime_anchor,
             parameters,
         })
+    }
+}
+
+impl<T: ToTokens> Located<T> {
+    fn dispatch_tokens(&self) -> TokenStream2 {
+        // The generated macro rebuilds the outer groups. An @ inside each
+        // forwarded token stream preserves the field span, even for args: {}.
+        let value = &self.value;
+        quote_spanned!(self.span=> @ #value)
+    }
+}
+
+impl Located<TokenStream2> {
+    fn from_dispatch(group: Group) -> Self {
+        let mut tokens = group.stream().into_iter();
+        if let Some(TokenTree::Punct(marker)) = tokens.next()
+            && marker.as_char() == '@'
+        {
+            return Self {
+                span: marker.span(),
+                value: tokens.collect(),
+            };
+        }
+        // Omitted fields and older dispatches have no marker.
+        Self {
+            span: group.span(),
+            value: group.stream(),
+        }
     }
 }
 
@@ -170,15 +203,21 @@ impl<A> InvocationFields<A> {
                             format!("duplicate `{field_text}` field"),
                         ));
                     }
-                    *target = Some(input.parse::<Expr>()?);
+                    *target = Some(Located {
+                        span: field_name.span(),
+                        value: input.parse::<Expr>()?,
+                    });
                 }
                 "args" => {
                     if arguments.is_some() {
                         return Err(SynError::new(field_name.span(), "duplicate `args` field"));
                     }
                     let content;
-                    braced!(content in input);
-                    arguments = Some(parse_args(content.parse()?)?);
+                    let braces = braced!(content in input);
+                    arguments = Some(Located {
+                        span: braces.span.join(),
+                        value: parse_args(content.parse()?)?,
+                    });
                 }
                 _ => {
                     return Err(SynError::new(
@@ -199,9 +238,9 @@ impl<A> InvocationFields<A> {
 
         Ok(Self {
             name,
-            locale,
+            locale: locale.map(|field| field.value),
             formatter,
-            sink,
+            sink: sink.map(|field| field.value),
             arguments,
         })
     }
@@ -237,16 +276,16 @@ impl InvocationFields {
         self.locale.as_ref()
     }
 
-    pub(super) fn formatter(&self) -> Option<&Expr> {
-        self.formatter.as_ref()
+    pub(super) fn dispatch_formatter(&self) -> Option<TokenStream2> {
+        self.formatter.as_ref().map(Located::dispatch_tokens)
     }
 
     pub(super) fn sink(&self) -> Option<&Expr> {
         self.sink.as_ref()
     }
 
-    pub(super) fn arguments(&self) -> Option<&TokenStream2> {
-        self.arguments.as_ref()
+    pub(super) fn dispatch_arguments(&self) -> Option<TokenStream2> {
+        self.arguments.as_ref().map(Located::dispatch_tokens)
     }
 }
 
@@ -348,8 +387,8 @@ impl Parse for NamedField {
 
 fn parse_source_identifier(input: ParseStream<'_>) -> Result<(String, Span)> {
     if input.peek(Token![_]) {
-        input.parse::<Token![_]>()?;
-        return Ok(("_".to_string(), Span::call_site()));
+        let underscore = input.parse::<Token![_]>()?;
+        return Ok(("_".to_string(), underscore.span));
     }
     let identifier = Ident::parse_any(input)?;
     Ok((identifier.unraw().to_string(), identifier.span()))
@@ -462,10 +501,14 @@ impl InvocationExpansion {
                     )
                 })?;
                 let message_data = parse_group_expression(message_data_group, "message shard")?;
+                let fields_to_bind = fields.arguments.unwrap_or_else(|| Located {
+                    span: Span::call_site(),
+                    value: Vec::new(),
+                });
                 let arguments = bind_named_arguments(
                     &metadata.parameters,
-                    fields.arguments.unwrap_or_default(),
-                    Span::call_site(),
+                    fields_to_bind.value,
+                    fields_to_bind.span,
                 )?;
                 emit_render_expression(
                     metadata,
@@ -494,21 +537,23 @@ impl InvocationExpansion {
                 }
                 let locale = parse_group_expression(locale_group, "locale")?;
                 let message_data = parse_group_expression(message_data_group, "message shard")?;
-                let formatter = if formatter_group.stream().is_empty() {
+                let formatter = Located::from_dispatch(formatter_group);
+                let formatter = if formatter.value.is_empty() {
                     None
                 } else {
-                    Some(parse_group_expression(formatter_group, "formatter")?)
+                    Some(Located {
+                        span: formatter.span,
+                        value: parse2(formatter.value)?,
+                    })
                 };
                 let sink = if sink_group.stream().is_empty() {
                     None
                 } else {
                     Some(parse_group_expression(sink_group, "sink")?)
                 };
-                let arguments = parse_arguments(
-                    Some(arguments_group.stream()),
-                    &metadata.parameters,
-                    arguments_group.span(),
-                )?;
+                let values = Located::from_dispatch(arguments_group);
+                let arguments =
+                    parse_arguments(Some(values.value), &metadata.parameters, values.span)?;
                 emit_render_expression(
                     metadata,
                     RenderInvocation {
@@ -664,9 +709,11 @@ fn emit_render_expression(
             "message requires a `formatter: expression` field when no sink is specified",
         ));
     }
-    if !metadata.needs_formatter && formatter.is_some() {
+    if !metadata.needs_formatter
+        && let Some(field) = &formatter
+    {
         return Err(SynError::new(
-            Span::call_site(),
+            field.span,
             "message does not accept a formatter",
         ));
     }
@@ -686,7 +733,8 @@ fn emit_render_expression(
         span = Span::mixed_site()
     );
     let mut values = vec![quote!(#locale)];
-    let formatter_value = formatter.map(|expression| {
+    let formatter_value = formatter.map(|field| {
+        let expression = field.value;
         let index = Index::from(values.len());
         values.push(quote!(#expression));
         quote!(#inputs.#index,)
@@ -765,6 +813,23 @@ fn argument_value(
         ArgumentKind::Time => quote!(#runtime_anchor::ArgumentValue::Time(#binding)),
         ArgumentKind::Instant => quote!(#runtime_anchor::ArgumentValue::Instant(#binding)),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn dispatch_span_markers_do_not_change_rendered_expressions() {
+    let expand = |fields: TokenStream2| {
+        InvocationExpansion::expand(quote!(
+            @dispatch [true, false, false, [runtime], [(amount, decimal)]]
+            { locale } { message } #fields
+        ))
+        .map(|tokens| tokens.to_string())
+    };
+    let unmarked = expand(quote!({ &formatter } {} { amount }));
+    let marked = expand(quote!({ @ &formatter } {} { @ amount }));
+
+    assert!(unmarked.is_ok());
+    assert_eq!(marked.ok(), unmarked.ok());
 }
 
 #[cfg(test)]
