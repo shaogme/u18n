@@ -1,16 +1,17 @@
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use proc_macro2::{Delimiter, Group, Span, TokenStream as TokenStream2, TokenTree};
-use quote::{format_ident, quote, quote_spanned};
+use quote::{format_ident, quote};
 use syn::{
-    Error as SynError, Expr, Ident, LitBool, LitInt, LitStr, Path, Result, Token, braced,
-    bracketed,
+    Error as SynError, Expr, Ident, Index, LitBool, LitStr, Path, Result, Token, braced, bracketed,
     ext::IdentExt,
     parenthesized,
     parse::{Parse, ParseStream, Parser},
     parse_quote_spanned, parse2,
     punctuated::Punctuated,
-    spanned::Spanned,
 };
 
 #[cfg(test)]
@@ -626,10 +627,6 @@ fn emit_render_expression(
         sink,
         arguments,
     } = invocation;
-    let locale_binding = format_ident!("__u18n_locale", span = Span::mixed_site());
-    let message_data_binding = format_ident!("__u18n_message_data", span = Span::mixed_site());
-    let formatter_binding = format_ident!("__u18n_formatter", span = Span::mixed_site());
-    let sink_binding = format_ident!("__u18n_sink", span = Span::mixed_site());
     if metadata.needs_formatter
         && formatter.is_none()
         && sink.is_none()
@@ -652,146 +649,77 @@ fn emit_render_expression(
             "zero-argument message cannot require a formatter",
         ));
     }
-    let argument_bindings = (0..arguments.evaluation_order.len())
-        .map(|index| format_ident!("__u18n_value_{index}", span = Span::mixed_site()))
-        .collect::<Vec<_>>();
-    let argument_binding_statements = arguments
-        .evaluation_order
-        .iter()
-        .zip(&argument_bindings)
-        .map(
-            |(expression, binding)| quote_spanned!(expression.span()=> let #binding = #expression;),
-        )
-        .collect::<Vec<_>>();
-    let mut argument_values = Vec::with_capacity(arguments.schema_slots.len());
+    // Even mixed-site identifiers can name constants in the caller's scope.
+    // Use one shard-specific binding instead of a fixed name for each field.
+    let mut hash = DefaultHasher::new();
+    quote!(#message_data).to_string().hash(&mut hash);
+    let inputs = format_ident!(
+        "__u18n_inputs_{:x}",
+        hash.finish(),
+        span = Span::mixed_site()
+    );
+    let mut values = vec![quote!(#locale)];
+    let formatter_value = formatter.map(|expression| {
+        let index = Index::from(values.len());
+        values.push(quote!(#expression));
+        quote!(#inputs.#index,)
+    });
+    let sink_value = sink.map(|expression| {
+        let index = Index::from(values.len());
+        // Reborrow before evaluating arguments so a caller's &mut is not moved.
+        values.push(quote!(&mut *(#expression)));
+        quote!(, #inputs.#index)
+    });
+    let first_argument = values.len();
+    let mut arguments_in_schema_order = Vec::with_capacity(arguments.schema_slots.len());
     for (schema_index, evaluation_index) in arguments.schema_slots.iter().enumerate() {
         let parameter = metadata.parameters.get(schema_index).ok_or_else(|| {
             SynError::new(Span::call_site(), "invalid message signature metadata")
         })?;
-        let binding = argument_bindings
-            .get(*evaluation_index)
-            .ok_or_else(|| SynError::new(Span::call_site(), "invalid message argument mapping"))?;
-        argument_values.push(argument_value(
+        let index = Index::from(first_argument + evaluation_index);
+        arguments_in_schema_order.push(argument_value(
             parameter.kind,
-            binding,
+            quote!(#inputs.#index),
             &metadata.runtime_anchor,
         ));
     }
+    values.extend(
+        arguments
+            .evaluation_order
+            .iter()
+            .map(|value| quote!(#value)),
+    );
 
-    let argument_count = LitInt::new(&metadata.parameters.len().to_string(), Span::call_site());
-    let runtime_anchor = &metadata.runtime_anchor;
-    let argument_values = quote! { #(#argument_values),* };
-    let has_formatter = formatter.is_some();
-    let cow_macro_output = metadata.cow_macro_output;
-    let formatter_binding_statement = if let Some(formatter_expression) = formatter {
-        quote_spanned!(formatter_expression.span()=> let #formatter_binding = #formatter_expression;)
-    } else {
-        quote! {}
+    let method = match (formatter_value.is_some(), sink_value.is_some()) {
+        (true, true) => quote!(render_with_to),
+        (false, true) => quote!(render_to),
+        (true, false) if metadata.cow_macro_output => quote!(render_with),
+        (true, false) => quote!(render_with_owned),
+        (false, false) if metadata.cow_macro_output => quote!(render),
+        (false, false) if metadata.parameters.is_empty() => {
+            return Ok(quote!((#message_data).render_static(#locale)));
+        }
+        (false, false) => quote!(render_owned),
     };
-    let sink_binding_statement = if let Some(sink_expression) = sink {
-        quote_spanned!(sink_expression.span()=> let #sink_binding = #sink_expression;)
-    } else {
-        quote! {}
-    };
-
-    if metadata.parameters.is_empty() {
-        let render = if sink_binding_statement.is_empty() {
-            if metadata.cow_macro_output {
-                quote!(#message_data_binding.render(#locale_binding, &[]))
-            } else {
-                quote!(#message_data_binding.render_static(#locale_binding))
-            }
-        } else {
-            quote!(#message_data_binding.render_to(
-                #locale_binding,
-                &[],
-                &mut *#sink_binding
-            ))
-        };
-        return Ok(quote! {{
-            let #locale_binding = #locale;
-            let #message_data_binding = #message_data;
-            #sink_binding_statement
-            #render
-        }});
-    }
-
-    if metadata.needs_formatter {
-        let render = if sink_binding_statement.is_empty() {
-            if has_formatter {
-                let method = if cow_macro_output {
-                    quote!(render_with)
-                } else {
-                    quote!(render_with_owned)
-                };
-                quote!(#message_data_binding.#method(
-                    #locale_binding,
-                    #formatter_binding,
-                    &__u18n_arguments
-                ))
-            } else {
-                let method = if cow_macro_output {
-                    quote!(render)
-                } else {
-                    quote!(render_owned)
-                };
-                quote!(#message_data_binding.#method(
-                    #locale_binding,
-                    &__u18n_arguments
-                ))
-            }
-        } else {
-            if has_formatter {
-                quote!(#message_data_binding.render_with_to(
-                    #locale_binding,
-                    #formatter_binding,
-                    &__u18n_arguments,
-                    &mut *#sink_binding
-                ))
-            } else {
-                quote!(#message_data_binding.render_to(
-                #locale_binding,
-                    &__u18n_arguments,
-                    &mut *#sink_binding
-                ))
-            }
-        };
-        Ok(quote! {{
-            let #locale_binding = #locale;
-            let #message_data_binding = #message_data;
-            #formatter_binding_statement
-            #sink_binding_statement
-            #(#argument_binding_statements)*
-            let __u18n_arguments: [#runtime_anchor::ArgumentValue<'_>; #argument_count] = [#argument_values];
-            #render
-        }})
-    } else {
-        let render = if sink_binding_statement.is_empty() {
-            let method = if cow_macro_output {
-                quote!(render)
-            } else {
-                quote!(render_owned)
-            };
-            quote!(#message_data_binding.#method(#locale_binding, &__u18n_arguments))
-        } else {
-            quote!(#message_data_binding.render_to(
-                #locale_binding,
-                &__u18n_arguments,
-                &mut *#sink_binding
-            ))
-        };
-        Ok(quote! {{
-            let #locale_binding = #locale;
-            let #message_data_binding = #message_data;
-            #sink_binding_statement
-            #(#argument_binding_statements)*
-            let __u18n_arguments: [#runtime_anchor::ArgumentValue<'_>; #argument_count] = [#argument_values];
-            #render
-        }})
-    }
+    // A match scrutinee keeps borrowed temporaries alive through the call. It
+    // also leaves ?, return and break in the caller's own control-flow scope.
+    Ok(quote! {
+        match (#(#values,)*) {
+            #inputs => (#message_data).#method(
+                #inputs.0,
+                #formatter_value
+                &[#(#arguments_in_schema_order),*]
+                #sink_value
+            )
+        }
+    })
 }
 
-fn argument_value(kind: ArgumentKind, binding: &Ident, runtime_anchor: &Path) -> TokenStream2 {
+fn argument_value(
+    kind: ArgumentKind,
+    binding: TokenStream2,
+    runtime_anchor: &Path,
+) -> TokenStream2 {
     match kind {
         ArgumentKind::String => quote!(#runtime_anchor::ArgumentValue::String(#binding)),
         ArgumentKind::Number => quote!(#runtime_anchor::ArgumentValue::Number(&#binding)),
