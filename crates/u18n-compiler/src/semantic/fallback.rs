@@ -2,9 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     diagnostic::Diagnostic,
-    semantic::model::{
-        LinkedLocale, LinkedMessage, LocaleInput, LocaleWork, ResolvedMessage, SchemaSignature,
-    },
+    semantic::model::{KeyResolution, LinkedLocale, LocaleInput, LocaleWork, SchemaSignature},
 };
 
 pub(super) struct FallbackContext<'a, 'input> {
@@ -20,14 +18,16 @@ enum FallbackEdge {
     Invalid,
 }
 
-enum KeyResolution<'a> {
-    Resolved(&'a LinkedMessage),
-    Missing,
-    Blocked,
+#[derive(Clone, Copy)]
+enum Visit {
+    New,
+    Active(usize),
+    Done,
 }
 
 pub(super) struct FallbackLinker {
     edges: Vec<FallbackEdge>,
+    parent_first: Vec<usize>,
 }
 
 impl FallbackLinker {
@@ -36,60 +36,73 @@ impl FallbackLinker {
         context: FallbackContext<'_, '_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Vec<LinkedLocale> {
-        let mut locales = Vec::new();
-        for (locale_index, locale) in context.work.iter().enumerate() {
-            let mut resolved_messages = Vec::new();
-            for (key, definition) in context.schema_messages {
-                let resolution = self.resolve_key(context.work, locale_index, key);
-                if matches!(resolution, KeyResolution::Missing) && !context.allow_missing {
-                    diagnostics.push(
-                        Diagnostic::from_span(
-                            locale.input.ast.locale_span,
-                            format!(
-                                "locale `{}` is missing schema key `{key}` from its fallback chain",
-                                locale.input.ast.locale.source_tag
-                            ),
-                        )
-                        .with_related_span(
-                            definition.key.span,
-                            "schema key required by this catalog",
-                        ),
-                    );
+        let mut locales = context
+            .work
+            .iter()
+            .map(|locale| LinkedLocale {
+                locale_tag: locale.input.ast.locale.source_tag.clone(),
+                fallback: locale.fallback.clone(),
+                messages: Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        let key_indices = context
+            .schema_messages
+            .keys()
+            .enumerate()
+            .map(|(index, key)| (key.as_str(), index))
+            .collect::<BTreeMap<_, _>>();
+
+        // Start with the completed parent row, then shadow just the authored keys.
+        // Invalid edges block inheritance but never hide a local declaration.
+        for &index in &self.parent_first {
+            let Some(locale) = context.work.get(index) else {
+                continue;
+            };
+            let mut messages = match self.edges.get(index) {
+                Some(FallbackEdge::End) => vec![KeyResolution::Missing; key_indices.len()],
+                Some(FallbackEdge::Target(parent)) => locales
+                    .get(*parent)
+                    .map(|parent| parent.messages.clone())
+                    .unwrap_or_default(),
+                Some(FallbackEdge::Invalid) | None => {
+                    vec![KeyResolution::Blocked; key_indices.len()]
                 }
-                let message = match resolution {
-                    KeyResolution::Resolved(message) => Some(message.clone()),
-                    KeyResolution::Missing | KeyResolution::Blocked => None,
-                };
-                resolved_messages.push(ResolvedMessage {
-                    key: definition.key.clone(),
-                    message,
-                });
+            };
+            for (key, &author_id) in &locale.messages {
+                if let Some(slot) = key_indices
+                    .get(key.as_str())
+                    .and_then(|&id| messages.get_mut(id))
+                {
+                    *slot = KeyResolution::Resolved(author_id);
+                }
             }
-            locales.push(LinkedLocale {
-                ast: locale.input.ast.clone(),
-                messages: resolved_messages,
-            });
+            if let Some(resolved) = locales.get_mut(index) {
+                resolved.messages = messages;
+            }
+        }
+
+        // Diagnostics follow catalog and schema order, not the graph traversal order.
+        if !context.allow_missing {
+            for (locale, resolved) in context.work.iter().zip(&locales) {
+                for ((key, definition), resolution) in
+                    context.schema_messages.iter().zip(&resolved.messages)
+                {
+                    if *resolution == KeyResolution::Missing {
+                        diagnostics.push(
+                            Diagnostic::from_span(
+                                locale.input.ast.locale_span,
+                                format!(
+                                    "locale `{}` is missing schema key `{key}` from its fallback chain",
+                                    resolved.locale_tag
+                                ),
+                            )
+                            .with_related_span(definition.key.span, "schema key required by this catalog"),
+                        );
+                    }
+                }
+            }
         }
         locales
-    }
-
-    fn resolve_key<'a>(
-        &self,
-        work: &'a [LocaleWork<'_>],
-        mut index: usize,
-        key: &str,
-    ) -> KeyResolution<'a> {
-        while let Some(locale) = work.get(index) {
-            if let Some(message) = locale.messages.get(key) {
-                return KeyResolution::Resolved(message);
-            }
-            match self.edges.get(index) {
-                Some(FallbackEdge::Target(next)) => index = *next,
-                Some(FallbackEdge::End) => return KeyResolution::Missing,
-                Some(FallbackEdge::Invalid) | None => return KeyResolution::Blocked,
-            }
-        }
-        KeyResolution::Blocked
     }
 
     pub(super) fn check_fallbacks(
@@ -126,17 +139,18 @@ impl FallbackLinker {
                 },
             })
             .collect();
-        let mut visited = BTreeSet::new();
-        let mut path: Vec<usize> = Vec::new();
+        let mut visits = vec![Visit::New; locales.len()];
+        let mut parent_first = Vec::with_capacity(locales.len());
+        let mut path = Vec::new();
         for start in 0..locales.len() {
-            path.clear();
             let mut current = start;
-            while let Some(FallbackEdge::Target(next)) = edges.get(current).copied() {
-                if !visited.insert(current) {
-                    // Rejoining an earlier walk is not a cycle in this path.
-                    if let Some(first) = path.iter().position(|&index| index == current) {
-                        for index in path.iter().skip(first) {
-                            if let Some(edge) = edges.get_mut(*index) {
+            while let Some(visit) = visits.get_mut(current) {
+                match *visit {
+                    Visit::Done => break,
+                    Visit::Active(first) => {
+                        // Only the cycle suffix loses its edges, not the path leading into it.
+                        for &index in path.iter().skip(first) {
+                            if let Some(edge) = edges.get_mut(index) {
                                 *edge = FallbackEdge::Invalid;
                             }
                         }
@@ -146,14 +160,29 @@ impl FallbackLinker {
                         ) {
                             diagnostics.push(Self::cycle_diagnostic(from, to));
                         }
+                        break;
                     }
-                    break;
+                    Visit::New => {
+                        *visit = Visit::Active(path.len());
+                        path.push(current);
+                        let Some(FallbackEdge::Target(next)) = edges.get(current) else {
+                            break;
+                        };
+                        current = *next;
+                    }
                 }
-                path.push(current);
-                current = next;
+            }
+            for index in path.drain(..).rev() {
+                if let Some(visit) = visits.get_mut(index) {
+                    *visit = Visit::Done;
+                }
+                parent_first.push(index);
             }
         }
-        Self { edges }
+        Self {
+            edges,
+            parent_first,
+        }
     }
 
     fn cycle_diagnostic(from: &LocaleWork<'_>, to: &LocaleWork<'_>) -> Diagnostic {

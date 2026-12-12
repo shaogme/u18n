@@ -5,13 +5,13 @@ mod pool;
 use std::collections::{BTreeMap, BTreeSet};
 
 use u18n_ast::{
-    CurrencyPrecision, FormatOptions, FormatStyle, Grouping, LocaleAst, MessageKey, PluralCase,
+    CurrencyPrecision, FormatOptions, FormatStyle, Grouping, MessageKey, PluralCase,
     PluralCategory, PluralKind, Precision, Rounding,
 };
 
 use crate::{
     cldr::{ConjunctionData, OperandData, PredicateData, RangeData, RuleData, RuleSetData},
-    semantic::{LinkedCatalog, LinkedLocale, LinkedPattern, LinkedPatternPart},
+    semantic::{LinkedCatalog, LinkedLocale, LinkedMessage, LinkedPattern, LinkedPatternPart},
 };
 
 use emit::{EmissionInput, SourceEmitter};
@@ -56,12 +56,16 @@ pub(super) struct CodegenInput<'a> {
     pub(super) generation: GenerationConfig<'a>,
 }
 
-struct InternedPrograms {
-    patterns: BTreeMap<String, LinkedPattern>,
-    program_ids: BTreeMap<String, u32>,
-    rules: Vec<RuleSetData>,
+struct IndexedPattern<'a> {
+    message: &'a LinkedMessage,
+    key: String,
+}
+
+struct InternedPrograms<'a> {
+    patterns: BTreeMap<&'a str, &'a LinkedPattern>,
+    program_ids: BTreeMap<&'a str, u32>,
+    rules: Vec<&'a RuleSetData>,
     rule_indices: BTreeMap<u32, u32>,
-    source_rules: Vec<RuleSetData>,
 }
 
 impl CodeGenerator {
@@ -77,28 +81,37 @@ impl CodeGenerator {
             main_parents,
             generation,
         } = input;
-        let fragments = Self::collect_fragments(catalog);
-        let formatted_keys = catalog
-            .locales
+        // IDs are only for reuse. Deduplication and program order still use full structural keys.
+        let indexed = catalog
+            .authored
             .iter()
-            .flat_map(|locale| locale.messages.iter())
-            .filter_map(|resolved| resolved.message.as_ref())
+            .map(|message| {
+                Ok(IndexedPattern {
+                    message,
+                    key: Self::pattern_key(&message.pattern, &catalog.rule_sets)?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let formatted_keys = catalog
+            .authored
+            .iter()
             .filter(|message| Self::has_format(&message.pattern))
-            .map(|message| Self::key_text(&message.key))
+            .map(|message| message.key.clone())
             .collect::<BTreeSet<_>>();
-        let pool = StringPool::build(fragments, generation.pool_limit)?;
-        let interned = Self::intern_programs(catalog)?;
-        let signatures = Self::message_signatures(catalog)?;
-        let store = Self::lower_programs(&interned, &pool, signatures)?;
-        let message_shards = Self::lower_message_shards(catalog, generation.pool_limit)?;
+        let interned = Self::intern_patterns(indexed.iter(), &catalog.rule_sets)?;
+        let pool = Self::build_pool(&interned, generation.pool_limit)?;
         let mut locales = Vec::new();
         for (locale_index, locale) in catalog.locales.iter().enumerate() {
             locales.push(Self::lower_locale(
                 locale,
+                &indexed,
                 &interned,
                 Self::checked_index(locale_index)?,
             )?);
         }
+        let signatures = Self::message_signatures(catalog)?;
+        let store = Self::lower_programs(interned, &pool, signatures)?;
+        let message_shards = Self::lower_message_shards(catalog, &indexed, generation.pool_limit)?;
         let final_fallback = generation
             .final_fallback_locale
             .map(|tag| {
@@ -148,28 +161,15 @@ impl CodeGenerator {
         })
     }
 
-    fn intern_programs(catalog: &LinkedCatalog) -> Result<InternedPrograms, String> {
-        Self::intern_patterns(
-            catalog
-                .locales
-                .iter()
-                .flat_map(|locale| locale.messages.iter())
-                .filter_map(|resolved| resolved.message.as_ref())
-                .map(|message| &message.pattern),
-            &catalog.rule_sets,
-        )
-    }
-
     fn intern_patterns<'a>(
-        patterns: impl IntoIterator<Item = &'a LinkedPattern>,
-        source_rules: &[RuleSetData],
-    ) -> Result<InternedPrograms, String> {
+        patterns: impl IntoIterator<Item = &'a IndexedPattern<'a>>,
+        source_rules: &'a [RuleSetData],
+    ) -> Result<InternedPrograms<'a>, String> {
         let mut interned_patterns = BTreeMap::new();
         for pattern in patterns {
-            let key = Self::pattern_key(pattern, source_rules)?;
             interned_patterns
-                .entry(key)
-                .or_insert_with(|| pattern.clone());
+                .entry(pattern.key.as_str())
+                .or_insert(&pattern.message.pattern);
         }
         let mut referenced_rules = BTreeSet::new();
         for pattern in interned_patterns.values() {
@@ -184,9 +184,7 @@ impl CodeGenerator {
                 .get(position)
                 .ok_or_else(|| "linked plural references an unavailable rule set".to_string())?;
             let key = Self::rule_set_key(rule_set);
-            canonical_rules
-                .entry(key.clone())
-                .or_insert_with(|| rule_set.clone());
+            canonical_rules.entry(key.clone()).or_insert(rule_set);
             source_rule_keys.insert(*source_index, key);
         }
         let rule_ids = canonical_rules
@@ -207,23 +205,22 @@ impl CodeGenerator {
         let program_ids = interned_patterns
             .keys()
             .enumerate()
-            .map(|(index, key)| Self::checked_index(index).map(|id| (key.clone(), id)))
+            .map(|(index, &key)| Self::checked_index(index).map(|id| (key, id)))
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         Ok(InternedPrograms {
             patterns: interned_patterns,
             program_ids,
             rules: canonical_rules.into_values().collect(),
             rule_indices,
-            source_rules: source_rules.to_vec(),
         })
     }
 
-    fn lower_programs(
-        interned: &InternedPrograms,
+    fn lower_programs<'a>(
+        interned: InternedPrograms<'a>,
         pool: &StringPool,
         signatures: Vec<MessageSignatureData>,
-    ) -> Result<LoweredProgramStore, String> {
-        let mut builder = LowerBuilder::new(interned.rule_indices.clone());
+    ) -> Result<LoweredProgramStore<'a>, String> {
+        let mut builder = LowerBuilder::new(interned.rule_indices);
         let mut programs = Vec::new();
         for pattern in interned.patterns.values() {
             let start = Self::checked_index(builder.instruction_count())?;
@@ -236,7 +233,7 @@ impl CodeGenerator {
             });
             builder.drain_selector_tasks(pool)?;
         }
-        Ok(builder.finish(signatures, programs, interned.rules.clone()))
+        Ok(builder.finish(signatures, programs, interned.rules))
     }
 
     fn message_signatures(catalog: &LinkedCatalog) -> Result<Vec<MessageSignatureData>, String> {
@@ -267,66 +264,59 @@ impl CodeGenerator {
         Some(text)
     }
 
-    fn lower_message_shards(
-        catalog: &LinkedCatalog,
+    fn lower_message_shards<'a>(
+        catalog: &'a LinkedCatalog,
+        indexed: &'a [IndexedPattern<'a>],
         pool_limit: usize,
-    ) -> Result<Vec<LoweredMessageShard>, String> {
+    ) -> Result<Vec<LoweredMessageShard<'a>>, String> {
         let mut shards = Vec::with_capacity(catalog.messages.len());
         for (message_id, definition) in catalog.messages.iter().enumerate() {
+            let key = Self::key_text(&definition.key);
             let resolved = catalog
                 .locales
                 .iter()
                 .map(|locale| {
-                    let message = locale
+                    let pattern = locale
                         .messages
                         .get(message_id)
-                        .and_then(|resolved| resolved.message.as_ref())
+                        .ok_or_else(|| format!("locale `{}` lacks key `{key}`", locale.locale_tag))?
+                        .lookup(indexed)?
                         .ok_or_else(|| {
                             format!(
-                                "resolved message `{}` is missing from locale `{}`",
-                                Self::key_text(&definition.key),
-                                locale.ast.locale.source_tag
+                                "resolved message `{key}` is missing from locale `{}`",
+                                locale.locale_tag
                             )
                         })?;
-                    if Self::key_text(&message.key) != Self::key_text(&definition.key) {
+                    if pattern.message.key != key {
                         return Err(format!(
                             "resolved message order differs for locale `{}`",
-                            locale.ast.locale.source_tag
+                            locale.locale_tag
                         ));
                     }
-                    Ok(message)
+                    Ok(pattern)
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            let interned = Self::intern_patterns(
-                resolved.iter().map(|message| &message.pattern),
-                &catalog.rule_sets,
-            )?;
-            let mut fragments = BTreeSet::new();
-            for message in &resolved {
-                Self::collect_pattern_fragments(&message.pattern, &mut fragments);
-            }
-            fragments.remove("");
-            let pool = StringPool::build(fragments, pool_limit)?;
+            let interned = Self::intern_patterns(resolved.iter().copied(), &catalog.rule_sets)?;
+            let pool = Self::build_pool(&interned, pool_limit)?;
             let argument_count = Self::checked_index(definition.parameters.len())?;
-            let signature = MessageSignatureData { argument_count };
-            let store = Self::lower_programs(&interned, &pool, vec![signature])?;
             let locale_programs = catalog
                 .locales
                 .iter()
-                .zip(&resolved)
-                .map(|(locale, message)| {
-                    let key = Self::pattern_key(&message.pattern, &interned.source_rules)?;
+                .zip(resolved)
+                .map(|(locale, pattern)| {
                     let program_id = interned
                         .program_ids
-                        .get(&key)
+                        .get(pattern.key.as_str())
                         .copied()
                         .ok_or_else(|| "resolved message has no keyed program".to_string())?;
                     Ok(LocaleProgramData {
-                        locale_tag: locale.ast.locale.source_tag.clone(),
+                        locale_tag: locale.locale_tag.clone(),
                         program_id,
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
+            let signature = MessageSignatureData { argument_count };
+            let store = Self::lower_programs(interned, &pool, vec![signature])?;
             shards.push(LoweredMessageShard {
                 message_id: Self::checked_index(message_id)?,
                 argument_count,
@@ -342,22 +332,22 @@ impl CodeGenerator {
 
     fn lower_locale(
         locale: &LinkedLocale,
-        interned: &InternedPrograms,
+        indexed: &[IndexedPattern<'_>],
+        interned: &InternedPrograms<'_>,
         locale_index: u32,
     ) -> Result<LoweredLocale, String> {
-        let locale_tag = locale.ast.locale.source_tag.clone();
+        let locale_tag = locale.locale_tag.clone();
         let mut bindings = Vec::new();
         for (message_id, resolved) in locale.messages.iter().enumerate() {
-            let Some(message) = &resolved.message else {
+            let Some(pattern) = resolved.lookup(indexed)? else {
                 continue;
             };
-            if message.author_locale != locale_tag {
+            if pattern.message.author_locale != locale_tag {
                 continue;
             }
-            let key = Self::pattern_key(&message.pattern, &interned.source_rules)?;
             let program_id = interned
                 .program_ids
-                .get(&key)
+                .get(pattern.key.as_str())
                 .copied()
                 .ok_or_else(|| "authored message has no interned program".to_string())?;
             bindings.push(MessageBindingData {
@@ -365,15 +355,10 @@ impl CodeGenerator {
                 program_id,
             });
         }
-        let fallback_module = locale.ast.fallback.as_ref().map(|fallback| {
-            format!(
-                "locale_{}",
-                fallback.source_tag.to_ascii_lowercase().replace('-', "_")
-            )
-        });
+        let fallback_module = locale.fallback.as_deref().map(Self::locale_module);
         Ok(LoweredLocale {
             locale_index,
-            module: Self::locale_module(&locale.ast),
+            module: Self::locale_module(&locale_tag),
             locale_tag,
             fallback_module,
             bindings,
@@ -562,17 +547,15 @@ impl CodeGenerator {
         }
     }
 
-    fn collect_fragments(catalog: &LinkedCatalog) -> BTreeSet<String> {
+    fn build_pool(
+        interned: &InternedPrograms<'_>,
+        pool_limit: usize,
+    ) -> Result<StringPool, String> {
         let mut fragments = BTreeSet::new();
-        for locale in &catalog.locales {
-            for message in &locale.messages {
-                if let Some(message) = &message.message {
-                    Self::collect_pattern_fragments(&message.pattern, &mut fragments);
-                }
-            }
+        for pattern in interned.patterns.values() {
+            Self::collect_pattern_fragments(pattern, &mut fragments);
         }
-        fragments.remove("");
-        fragments
+        StringPool::build(fragments, pool_limit)
     }
 
     fn collect_pattern_fragments(pattern: &LinkedPattern, fragments: &mut BTreeSet<String>) {
@@ -742,15 +725,8 @@ impl CodeGenerator {
         u32::try_from(value).map_err(|_| "generated table exceeds the u32 index limit".to_string())
     }
 
-    fn locale_module(locale: &LocaleAst) -> String {
-        format!(
-            "locale_{}",
-            locale
-                .locale
-                .source_tag
-                .to_ascii_lowercase()
-                .replace('-', "_")
-        )
+    fn locale_module(tag: &str) -> String {
+        format!("locale_{}", tag.to_ascii_lowercase().replace('-', "_"))
     }
 
     fn key_text(key: &MessageKey) -> String {

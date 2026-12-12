@@ -298,7 +298,7 @@ impl Compiler {
                 if !catalog
                     .locales
                     .iter()
-                    .any(|locale| locale.ast.locale.source_tag == tag) =>
+                    .any(|locale| locale.locale_tag == tag) =>
             {
                 Err(CompilerError::new(format!(
                     "final fallback locale `{tag}` does not exactly match an input catalog"
@@ -415,5 +415,53 @@ impl Compiler {
 
     fn render_diagnostics(input: &CompilationInput, diagnostics: &[Diagnostic]) -> CompilerError {
         CompilerError::new(SourceMap::new(input).render(diagnostics))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ptr;
+
+    use super::{CompilationInput, Compiler, SourceFile};
+
+    #[test]
+    fn fallback_rows_share_author_ids_without_copying_patterns() {
+        let input = CompilationInput::new(
+            SourceFile::new("schema", "schema 1; message a(); message b(); message c();"),
+            vec![
+                SourceFile::new("de", "locale de fallback fr;"),
+                SourceFile::new("en", "locale en fallback fr;"),
+                SourceFile::new("fr", "locale fr fallback it; message a = \"near\";"),
+                SourceFile::new(
+                    "it",
+                    "locale it; message a = \"far\"; message b = \"base\";",
+                ),
+            ],
+        );
+        let parsed =
+            Compiler::parse_and_validate(&input, true, false).expect("valid partial catalog");
+        let catalog = &parsed.catalog;
+        assert_eq!(catalog.authored.len(), 3);
+        let resolve = |tag: &str, key: usize| {
+            catalog
+                .locales
+                .iter()
+                .find(|locale| locale.locale_tag == tag)
+                .expect("fixture locale")
+                .messages[key]
+                .lookup(&catalog.authored)
+                .expect("valid author ID")
+        };
+        for child in ["de", "en"] {
+            assert!(ptr::eq(
+                resolve(child, 0).expect("inherited a"),
+                resolve("fr", 0).expect("near a")
+            ));
+            assert!(ptr::eq(
+                resolve(child, 1).expect("inherited b"),
+                resolve("it", 1).expect("base b")
+            ));
+            assert!(resolve(child, 2).is_none());
+        }
     }
 }

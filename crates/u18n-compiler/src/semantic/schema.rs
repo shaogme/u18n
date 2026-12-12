@@ -75,6 +75,7 @@ impl SchemaLinker {
 
     pub(super) fn link_locale_messages(
         locale: &mut LocaleWork<'_>,
+        authored: &mut Vec<LinkedMessage>,
         schema_messages: &BTreeMap<String, SchemaSignature<'_>>,
         diagnostics: &mut Vec<Diagnostic>,
     ) {
@@ -110,14 +111,12 @@ impl SchemaLinker {
                 PatternLinker::new(context, diagnostics).link(&message.pattern, false)
             };
             if duplicate.is_none() {
-                locale.messages.insert(
+                locale.messages.insert(key.clone(), authored.len());
+                authored.push(LinkedMessage {
                     key,
-                    LinkedMessage {
-                        key: message.key.clone(),
-                        pattern: linked_pattern,
-                        author_locale: locale.input.ast.locale.source_tag.clone(),
-                    },
-                );
+                    pattern: linked_pattern,
+                    author_locale: locale.input.ast.locale.source_tag.clone(),
+                });
             }
         }
     }

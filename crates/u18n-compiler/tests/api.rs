@@ -976,3 +976,68 @@ fn render_error_fallback_is_escaped_and_changes_the_fingerprint() {
         input_fingerprint(configured.source())
     );
 }
+
+#[test]
+fn nested_fallbacks_keep_author_rules_and_independent_keyed_tables() {
+    let schema = "schema 1; message a(); message b(n: plural_count, who: string); message c(rank: ordinal_count);";
+    let input = |reverse| {
+        let mut locales = vec![
+            SourceFile::new("ar", "locale ar fallback de;"),
+            SourceFile::new("de", "locale de fallback fr; message a = \"near\";"),
+            SourceFile::new(
+                "fr",
+                "locale fr fallback en; message b = \"{who, select, guest {{n, plural, one {# invité} many {# invités} other {# invités}}} other {anon}}\";",
+            ),
+            SourceFile::new(
+                "en",
+                "locale en; message a = \"base\"; message b = \"{who, select, guest {{n, plural, one {# guest} other {# guests}}} other {anon}}\"; message c = \"{rank, ordinal, one {#st} two {#nd} few {#rd} other {#th}}\";",
+            ),
+        ];
+        if reverse {
+            locales.reverse();
+        }
+        CompilationInput::new(SourceFile::new("schema", schema), locales)
+    };
+    let compiler = Compiler::new(CompilerOptions::default());
+    let generated = compiler
+        .compile(input(false))
+        .expect("nested fallback graph");
+    let reordered = compiler.compile(input(true)).expect("reversed inputs");
+    let source = generated.source();
+    assert_eq!(source, reordered.source());
+    assert!(input_fingerprint(source).is_some());
+    let extracted = compiler
+        .extract(input(true), "ar")
+        .expect("resolved patterns");
+    assert!(extracted.contains(r#""pattern_locale": "de", "pattern": "\"near\"""#));
+    assert!(extracted.contains(r#""pattern_locale": "fr", "pattern": "\"{who, select"#));
+    assert!(extracted.contains(r#""pattern_locale": "en", "pattern": "\"{rank, ordinal"#));
+
+    let shards = source
+        .split("pub static __MESSAGE_DATA_")
+        .skip(1)
+        .collect::<Vec<_>>();
+    assert_eq!(shards.len(), 3);
+    assert!(shards.iter().all(|shard| !shard.contains("SHARED_STORE")));
+    assert!(!shards[0].contains("RuleSet {"));
+    assert_eq!(
+        shards[1]
+            .matches("RuleSet { kind: PluralKind::Cardinal")
+            .count(),
+        2
+    );
+    assert!(!shards[1].contains("PluralKind::Ordinal"));
+    assert_eq!(
+        shards[1]
+            .matches("MessageProgram { instruction_start")
+            .count(),
+        2
+    );
+    assert_eq!(
+        shards[2]
+            .matches("RuleSet { kind: PluralKind::Ordinal")
+            .count(),
+        1
+    );
+    assert!(!shards[2].contains("PluralKind::Cardinal"));
+}

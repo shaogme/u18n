@@ -28,7 +28,7 @@ impl Extractor {
         let selected = catalog
             .locales
             .iter()
-            .find(|locale| locale.ast.locale.source_tag == source_locale)
+            .find(|locale| locale.locale_tag == source_locale)
             .ok_or_else(|| {
                 format!("source locale `{source_locale}` is not present in the input set")
             })?;
@@ -48,8 +48,7 @@ impl Extractor {
                 .get(message_index)
                 .ok_or_else(|| format!("resolved locale `{source_locale}` lacks `{key}`"))?;
             let message = resolved
-                .message
-                .as_ref()
+                .lookup(&catalog.authored)?
                 .ok_or_else(|| format!("source locale `{source_locale}` is missing `{key}`"))?;
             let author = locale_map
                 .get(message.author_locale.as_str())
@@ -126,8 +125,8 @@ impl Extractor {
             let mut inherited = 0usize;
             let mut missing = 0usize;
             for resolved in &locale.messages {
-                match &resolved.message {
-                    Some(message) if message.author_locale == locale.ast.locale.source_tag => {
+                match resolved.lookup(&catalog.authored)? {
+                    Some(message) if message.author_locale == locale.locale_tag => {
                         authored += 1;
                     }
                     Some(_) => inherited += 1,
@@ -142,17 +141,21 @@ impl Extractor {
             write!(
                 output,
                 "    {{\"locale\": {}, \"summary\": {{\"authored\": {authored}, \"inherited\": {inherited}, \"missing\": {missing}}}, \"messages\": [",
-                Self::json_string(&locale.ast.locale.source_tag)
+                Self::json_string(&locale.locale_tag)
             )
             .map_err(|_| "could not format coverage output".to_string())?;
             for (message_index, resolved) in locale.messages.iter().enumerate() {
                 if message_index > 0 {
                     output.push_str(", ");
                 }
-                let key = Self::key_text(&resolved.key);
-                match &resolved.message {
+                let definition = catalog
+                    .messages
+                    .get(message_index)
+                    .ok_or_else(|| "resolved message has no schema key".to_string())?;
+                let key = Self::key_text(&definition.key);
+                match resolved.lookup(&catalog.authored)? {
                     Some(message) => {
-                        let status = if message.author_locale == locale.ast.locale.source_tag {
+                        let status = if message.author_locale == locale.locale_tag {
                             "authored"
                         } else {
                             "inherited"

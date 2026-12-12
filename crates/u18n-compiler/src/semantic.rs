@@ -4,8 +4,8 @@ mod pattern;
 mod schema;
 
 pub(crate) use model::{
-    LinkedCatalog, LinkedLocale, LinkedPattern, LinkedPatternPart, LinkedPluralBranch,
-    LinkedSelectBranch, LocaleInput, LocaleParseStatus,
+    LinkedCatalog, LinkedLocale, LinkedMessage, LinkedPattern, LinkedPatternPart,
+    LinkedPluralBranch, LinkedSelectBranch, LocaleInput, LocaleParseStatus,
 };
 
 use std::{collections::BTreeMap, convert::TryFrom};
@@ -100,6 +100,7 @@ impl Validator {
         }
 
         let mut work = Vec::new();
+        let mut authored = Vec::new();
         let mut rule_sets = Vec::new();
         for input in source_tags.values() {
             let tag = &input.ast.locale.source_tag;
@@ -144,6 +145,7 @@ impl Validator {
             };
             SchemaLinker::link_locale_messages(
                 &mut locale_work,
+                &mut authored,
                 &schema_messages,
                 &mut diagnostics,
             );
@@ -178,6 +180,7 @@ impl Validator {
             };
             SchemaLinker::link_locale_messages(
                 &mut duplicate_work,
+                &mut Vec::new(),
                 &schema_messages,
                 &mut diagnostics,
             );
@@ -203,6 +206,7 @@ impl Validator {
 
         if diagnostics.is_empty() {
             Ok(LinkedCatalog {
+                authored,
                 messages,
                 locales,
                 rule_sets,

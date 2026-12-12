@@ -66,7 +66,7 @@ pub(super) struct SelectBranchData {
     pub(super) instruction_end: u32,
 }
 
-pub(super) struct LoweredProgramStore {
+pub(super) struct LoweredProgramStore<'a> {
     pub(super) message_signatures: Vec<MessageSignatureData>,
     pub(super) programs: Vec<MessageProgramData>,
     pub(super) instructions: Vec<InstructionData>,
@@ -75,7 +75,7 @@ pub(super) struct LoweredProgramStore {
     pub(super) branches: Vec<BranchData>,
     pub(super) select_branches: Vec<SelectBranchData>,
     pub(super) formats: Vec<FormatNodeData>,
-    pub(super) rules: Vec<RuleSetData>,
+    pub(super) rules: Vec<&'a RuleSetData>,
 }
 
 pub(super) struct LoweredLocale {
@@ -91,11 +91,11 @@ pub(super) struct LocaleProgramData {
     pub(super) program_id: u32,
 }
 
-pub(super) struct LoweredMessageShard {
+pub(super) struct LoweredMessageShard<'a> {
     pub(super) message_id: u32,
     pub(super) argument_count: u32,
     pub(super) locale_programs: Vec<LocaleProgramData>,
-    pub(super) store: LoweredProgramStore,
+    pub(super) store: LoweredProgramStore<'a>,
     pub(super) text_pool: String,
     pub(super) literal_fragments: usize,
     pub(super) overlap_optimization_enabled: bool,
@@ -139,8 +139,8 @@ impl<'ast> LowerBuilder<'ast> {
         self,
         message_signatures: Vec<MessageSignatureData>,
         programs: Vec<MessageProgramData>,
-        rules: Vec<RuleSetData>,
-    ) -> LoweredProgramStore {
+        rules: Vec<&'ast RuleSetData>,
+    ) -> LoweredProgramStore<'ast> {
         LoweredProgramStore {
             message_signatures,
             programs,
