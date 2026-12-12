@@ -274,6 +274,17 @@ fn diagnoses_duplicate_fields_and_legacy_syntax() {
 }
 
 #[test]
+fn malformed_arguments_are_diagnosed_before_key_resolution() {
+    let error = TranslationDispatcher::expand(quote!(
+        true, [crate_anchor]; name: "bad..key", args: { value: , }
+    ))
+    .err()
+    .map(|error| error.to_string());
+
+    assert_eq!(error, Some(String::from("expected an expression")));
+}
+
+#[test]
 fn enforces_mode_locale_rules_and_emits_anchored_dispatch() {
     let atomic = TranslationDispatcher::expand(quote!(
         true,
