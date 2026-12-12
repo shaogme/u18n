@@ -114,16 +114,13 @@ impl TranslationDispatcher {
             Some(locale) => quote!(#locale),
             None => quote!(#anchor::current_locale()),
         };
-        let formatter = invocation
-            .fields
-            .formatter()
-            .map_or_else(TokenStream2::new, |value| quote!(#value));
+        let formatter = invocation.fields.dispatch_formatter();
         let has_sink = invocation.fields.sink().is_some();
         let sink = invocation
             .fields
             .sink()
             .map_or_else(TokenStream2::new, |value| quote!(#value));
-        let values = invocation.fields.arguments().cloned().unwrap_or_default();
+        let values = invocation.fields.dispatch_arguments();
         let allow_missing_formatter =
             invocation.render_error_fallback_message.is_some() && !has_sink;
         let dispatch = quote! {
@@ -235,27 +232,26 @@ fn parses_reordered_fields_and_preserves_nested_arguments() {
         return;
     };
     assert!(fields.locale().is_some());
-    assert!(fields.formatter().is_some());
     assert!(fields.sink().is_some());
     assert!(
         fields
             .name()
             .is_some_and(|name| name.value() == "cart.title")
     );
+    let render = |tokens: Option<TokenStream2>| tokens.map(|value| value.to_string());
     assert_eq!(
-        fields.arguments().map(TokenStream2::to_string).as_deref(),
-        Some("value : value ,")
+        render(fields.dispatch_formatter()).as_deref(),
+        Some("@ & formatter")
     );
+    for invocation in [fields, named] {
+        assert_eq!(
+            render(invocation.dispatch_arguments()).as_deref(),
+            Some("@ value : value ,")
+        );
+    }
     assert_eq!(
-        named.arguments().map(TokenStream2::to_string).as_deref(),
-        Some("value : value ,")
-    );
-    assert_eq!(
-        empty_named
-            .arguments()
-            .map(TokenStream2::to_string)
-            .as_deref(),
-        Some("")
+        render(empty_named.dispatch_arguments()).as_deref(),
+        Some("@")
     );
 }
 
