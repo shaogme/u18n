@@ -1,3 +1,23 @@
 schema 1;
 message app.title();
 message app.greeting(name: string);
+
+message route.map();
+message route-map();
+message route_map();
+message route_smap();
+message route_hmap();
+message route_umap();
+
+message route.trip-card_v2_s_h_u(
+    type: string,
+    line: number,
+    stops: plural_count,
+    distance: plural_decimal,
+    rank: ordinal_count,
+    rate: decimal,
+    fare: money,
+    day: date,
+    departure: time,
+    logged: instant
+);

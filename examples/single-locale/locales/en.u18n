@@ -1,3 +1,19 @@
 locale en;
 message app.title = "Single catalog";
 message app.greeting = "Hello, {name}!";
+
+message route.map = "dot";
+message route-map = "hyphen";
+message route_map = "underscore";
+message route_smap = "literal _s";
+message route_hmap = "literal _h";
+message route_umap = "literal _u";
+
+message route.trip-card_v2_s_h_u = "{type, select, express {Express} other {Local}} {line}: {stops, plural, one {# stop} other {# stops}}, {distance, plural, one {# mile} other {# miles}}, {rank, ordinal,
+    one {#st}
+    two {#nd}
+    few {#rd}
+    other {#th}
+}
+Rate: {rate, format, decimal, grouping: none, precision: input, rounding: half_even}; fare: {fare, format, currency, precision: currency, rounding: half_even}
+{day, format, date, style: long} at {departure, format, time, style: short}; logged {logged, format, instant, style: medium, time_zone: \"UTC\"}";
