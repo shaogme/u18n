@@ -569,6 +569,35 @@ fn coverage_accepts_complete_and_missing_catalogs() {
 }
 
 #[test]
+fn blocked_fallbacks_only_report_the_graph_error() {
+    let compiler = Compiler::new(CompilerOptions::default());
+    for (cycle, cause) in [
+        (false, "fallback locale `fr` is not present"),
+        (true, "fallback cycle reaches locale"),
+    ] {
+        let input = || {
+            let mut locales = vec![SourceFile::new("en.u18n", "locale en fallback fr;")];
+            if cycle {
+                locales.push(SourceFile::new("fr.u18n", "locale fr fallback en;"));
+            }
+            CompilationInput::new(
+                SourceFile::new("schema.u18n", "schema 1; message a(); message b();"),
+                locales,
+            )
+        };
+        for error in [
+            compiler.compile(input()).err(),
+            compiler.extract(input(), "en").err(),
+            compiler.coverage(input()).err(),
+        ] {
+            let diagnostics = error.expect("invalid graph must fail").to_string();
+            assert_eq!(diagnostics.matches(cause).count(), 1);
+            assert!(!diagnostics.contains("is missing schema key"));
+        }
+    }
+}
+
+#[test]
 fn extraction_and_coverage_ignore_codegen_options() {
     let compiler = Compiler::new(CompilerOptions::default().with_atomic_locale(true));
     let extracted = compiler
